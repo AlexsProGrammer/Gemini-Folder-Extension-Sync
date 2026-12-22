@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1 (Extension) — Active Chat Highlighting
+
+- **Active chat highlighting in projects & folders:** Opening a chat inside a project or folder now highlights its row in the extension sidebar (`.active` + `aria-current="page"`) and stays synced across clicks, SPA navigation, rescans, and light/dark theme changes.
+- **Native Gemini style matching:** Dynamically mirrors Gemini's own selected conversation row's computed background, text color, font weight, and border radius (cached per light/dark theme to prevent a darker fallback flash on the initial click before Gemini marks the row selected). Falls back to Gemini theme tokens and `#171717` in dark mode when no native selected row is present.
+
 ## 2.2.0 (Extension) / 0.2.0 (Backend) — Security, Performance & Sync Hardening
 
 ### Performance & Memory (Slow-Tab Fixes)

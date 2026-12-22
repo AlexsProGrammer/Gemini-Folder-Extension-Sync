@@ -3,6 +3,7 @@ import { sanitizeGeminiUrl } from '../../shared/schemas';
 import { resolveAccountRawIdentifier, withActiveAccountScope } from '../../shared/account';
 import { isMobileEnvironment } from '../../shared/env';
 import { getActiveAccountHash } from '../accountWatcher';
+import { getConversationId } from '../dom/anchors';
 import { getSyncMeta, getWorkspace, getSyncConfig, updateProjectMetadata } from '../../shared/storage';
 import { SYNC_CONFLICT_EVENT, syncEngine } from '../../shared/syncEngine';
 import {
@@ -110,6 +111,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   // Tracks the project that should receive system-prompt injection for new chats.
   let activeProjectId: string | null = null;
+  let activeConversationId: string | null = getConversationId(window.location.href);
   let currentState: RuntimeState | null = null;
 
   // Slide-over Project Workspace drawer (system prompt + notes) with autosave.
@@ -149,7 +151,10 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   });
 
   // Initialize theme observer
-  const themeObserver = attachThemeObserver(panelRoot, overlayLayer, signal);
+  const panelHost = (panelRoot.getRootNode() as ShadowRoot).host as HTMLElement;
+  const themeObserver = attachThemeObserver(panelRoot, overlayLayer, signal, () => {
+    syncNativeSelectedChatStyle(panelHost, activeConversationId);
+  });
 
   // Settings badge: the single combined badge (sync state dot + gear icon)
   // that opens the tabbed Sync/Settings modal, plus the conflict resolver.
@@ -273,11 +278,28 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   let inputDirty = false;
   let iconButton: HTMLButtonElement | null = null;
 
+  function setActiveConversation(conversationId: string | null): void {
+    activeConversationId = conversationId;
+    panelRoot.querySelectorAll<HTMLElement>('[data-gp-chat-id]').forEach((row) => {
+      const isActive = conversationId !== null && row.dataset.gpChatId === conversationId;
+      row.classList.toggle('active', isActive);
+      const link = row.querySelector<HTMLAnchorElement>('.gp-chat-link');
+      if (link) {
+        if (isActive) {
+          link.setAttribute('aria-current', 'page');
+        } else {
+          link.removeAttribute('aria-current');
+        }
+      }
+    });
+    syncNativeSelectedChatStyle(panelHost, conversationId);
+  }
+
   function render(state: RuntimeState) {
     // 存储当前 state 以供 chatMenu 获取项目列表
     currentState = state;
     // Render markup based on uiPrefs (collapsed state)
-    panelRoot.innerHTML = buildPanelMarkup(state);
+    panelRoot.innerHTML = buildPanelMarkup(state, activeConversationId);
     const syncHeader = panelRoot.querySelector<HTMLElement>('[data-gp-sync-header]');
     if (syncHeader && syncHeader !== settingsBadge.parentElement) {
       syncHeader.appendChild(promptsBadge);
@@ -285,6 +307,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       syncHeader.appendChild(settingsBadge);
     }
     attachPanelEvents(state);
+    syncNativeSelectedChatStyle(panelHost, activeConversationId);
   }
 
   function attachPanelEvents(state: RuntimeState) {
@@ -327,6 +350,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        setActiveConversation(chatId);
         options.onNavigateToChat(chatId, chatRow.dataset.gpProjectId ?? null);
         navigateToProjectChat(chatId, chatLink?.href || withActiveAccountScope(`/app/${chatId}`));
         return;
@@ -737,7 +761,9 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     setActiveProject: (projectId: string | null) => {
       activeProjectId = projectId;
     },
-    getActiveProjectId: () => activeProjectId
+    getActiveProjectId: () => activeProjectId,
+    setActiveConversation,
+    getActiveConversationId: () => activeConversationId
   };
 }
 
@@ -763,7 +789,8 @@ export function renderProjectsSection(
   collapsedProjectIds: Set<string>,
   rootKind: 'project' | 'folder',
   nativeConversationIds: Set<string> = new Set(),
-  nativeChatsReady = false
+  nativeChatsReady = false,
+  activeConversationId: string | null = null
 ): string {
   const childrenOf = (parentId: string | null): Project[] =>
     projects
@@ -797,13 +824,14 @@ export function renderProjectsSection(
             .map(
               (chat) => {
                 const isMissing = nativeChatsReady && !nativeConversationIds.has(chat.conversationId);
+                const isActive = activeConversationId !== null && chat.conversationId === activeConversationId;
                 const safeHref =
                   sanitizeGeminiUrl(chat.lastUrl) ||
                   sanitizeGeminiUrl(withActiveAccountScope(`/app/${encodeURIComponent(chat.conversationId)}`)) ||
                   '/app';
                 return `
-                        <div class="gp-chat-row ${isMissing ? 'missing' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
-                          <a class="gp-chat-link" href="${escapeAttr(safeHref)}">
+                        <div class="gp-chat-row ${isMissing ? 'missing' : ''} ${isActive ? 'active' : ''}" draggable="true" data-gp-chat-id="${escapeAttr(chat.conversationId)}" data-gp-project-id="${escapeAttr(project.id)}">
+                          <a class="gp-chat-link" href="${escapeAttr(safeHref)}"${isActive ? ' aria-current="page"' : ''}>
                             <span class="gp-chat-color" aria-hidden="true"></span>
                             <span class="gp-chat-title">${escapeHtml(chat.title || 'Untitled chat')}</span>
                             ${isMissing ? '<span class="gp-chat-missing">Missing</span>' : ''}
@@ -895,6 +923,10 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-section: rgba(0, 0, 0, 0.54);
         --gp-bg-hover: rgba(31, 31, 31, 0.06); 
         --gp-bg-active: #f1f3f4;
+        --gp-chat-selected-bg: var(--gem-sys-color--surface-container-high, var(--bard-color-surface-selected, var(--gp-bg-active)));
+        --gp-chat-selected-fg: var(--gem-sys-color--on-surface, var(--bard-color-on-surface, var(--gp-fg)));
+        --gp-chat-selected-weight: 500;
+        --gp-chat-selected-radius: var(--gp-radius);
 
         --gp-radius: 24px;
         --gp-spacing-row: 0px;
@@ -913,6 +945,8 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
         --gp-section: rgba(255, 255, 255, 0.62);
         --gp-bg-hover: rgba(255, 255, 255, 0.08); 
         --gp-bg-active: rgba(255, 255, 255, 0.12);
+        --gp-chat-selected-bg: var(--bard-color-surface-selected, #171717);
+        --gp-chat-selected-fg: var(--gem-sys-color--on-surface, var(--bard-color-on-surface, #e3e3e3));
       }
 
       * {
@@ -1220,6 +1254,21 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
 
       .gp-chat-row.gp-force-hover .gp-chat-link {
         color: var(--gp-fg);
+      }
+
+      .gp-chat-row.active,
+      .gp-chat-row.active:hover {
+        background: var(--gp-chat-selected-bg);
+        color: var(--gp-chat-selected-fg);
+        font-weight: var(--gp-chat-selected-weight, 500);
+        border-radius: var(--gp-chat-selected-radius, var(--gp-radius));
+      }
+
+      .gp-chat-row.active .gp-chat-link,
+      .gp-chat-row.active:hover .gp-chat-link,
+      .gp-chat-row.active.missing,
+      .gp-chat-row.active.missing .gp-chat-link {
+        color: var(--gp-chat-selected-fg);
       }
 
       .gp-chat-link {
@@ -1612,7 +1661,7 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
   return root;
 }
 
-function buildPanelMarkup(state: RuntimeState): string {
+function buildPanelMarkup(state: RuntimeState, activeConversationId: string | null = null): string {
   const projectsCollapsed = state.uiPrefs.projectsCollapsed;
   const foldersCollapsed = state.uiPrefs.foldersCollapsed;
   const chevronSvg = `
@@ -1647,7 +1696,8 @@ function buildPanelMarkup(state: RuntimeState): string {
     state.collapsedProjectIds,
     'project',
     state.nativeConversationIds,
-    state.nativeChatsReady
+    state.nativeChatsReady,
+    activeConversationId
   )}
   `;
 
@@ -1662,7 +1712,8 @@ function buildPanelMarkup(state: RuntimeState): string {
     state.collapsedProjectIds,
     'folder',
     state.nativeConversationIds,
-    state.nativeChatsReady
+    state.nativeChatsReady,
+    activeConversationId
   )}
   `;
 
@@ -3174,7 +3225,133 @@ function findNativeChatLink(conversationId: string): HTMLAnchorElement | null {
   }) || null;
 }
 
-function attachThemeObserver(panelRoot: HTMLElement, overlayLayer: HTMLElement, signal: AbortSignal): MutationObserver {
+function isTransparentColor(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    !normalized ||
+    normalized === 'transparent' ||
+    normalized === 'rgba(0, 0, 0, 0)' ||
+    normalized === 'rgba(0,0,0,0)'
+  );
+}
+
+function findNativeSelectedConversationElement(activeConversationId: string | null): HTMLElement | null {
+  if (activeConversationId) {
+    const link = findNativeChatLink(activeConversationId);
+    if (link) {
+      let current: HTMLElement | null = link;
+      for (let depth = 0; current && depth < 5; depth += 1) {
+        if (current.matches('nav, aside, bard-sidenav, side-nav, infinite-scroller')) break;
+        const isSelectedAttr =
+          current.classList.contains('selected') ||
+          current.classList.contains('is-selected') ||
+          current.getAttribute('aria-selected') === 'true' ||
+          current.getAttribute('aria-current') === 'page';
+        const style = window.getComputedStyle(current);
+        if (isSelectedAttr || !isTransparentColor(style.backgroundColor)) {
+          if (!isTransparentColor(style.backgroundColor)) {
+            return current;
+          }
+        }
+        current = current.parentElement;
+      }
+    }
+  }
+
+  // Fallback: inspect any currently selected conversation item in Gemini's sidebar.
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '.conversation.selected, [data-test-id="conversation"].selected, a.selected[href*="/app/"], a[aria-current="page"][href*="/app/"], [role="navigation"] [aria-selected="true"], nav [aria-selected="true"]'
+    )
+  );
+  for (const candidate of candidates) {
+    if (candidate.closest('#gemini-projects-host')) continue;
+    const style = window.getComputedStyle(candidate);
+    if (!isTransparentColor(style.backgroundColor)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+type NativeSelectedStyle = {
+  bg?: string;
+  fg?: string;
+  weight?: string;
+  radius?: string;
+};
+
+const cachedNativeSelectedStyle: { light?: NativeSelectedStyle; dark?: NativeSelectedStyle } = {};
+
+function applyNativeSelectedStyle(panelHost: HTMLElement, style: NativeSelectedStyle | undefined): void {
+  if (!style) {
+    panelHost.style.removeProperty('--gp-chat-selected-bg');
+    panelHost.style.removeProperty('--gp-chat-selected-fg');
+    panelHost.style.removeProperty('--gp-chat-selected-weight');
+    panelHost.style.removeProperty('--gp-chat-selected-radius');
+    return;
+  }
+  if (style.bg) {
+    panelHost.style.setProperty('--gp-chat-selected-bg', style.bg);
+  } else {
+    panelHost.style.removeProperty('--gp-chat-selected-bg');
+  }
+  if (style.fg) {
+    panelHost.style.setProperty('--gp-chat-selected-fg', style.fg);
+  } else {
+    panelHost.style.removeProperty('--gp-chat-selected-fg');
+  }
+  if (style.weight) {
+    panelHost.style.setProperty('--gp-chat-selected-weight', style.weight);
+  } else {
+    panelHost.style.removeProperty('--gp-chat-selected-weight');
+  }
+  if (style.radius) {
+    panelHost.style.setProperty('--gp-chat-selected-radius', style.radius);
+  } else {
+    panelHost.style.removeProperty('--gp-chat-selected-radius');
+  }
+}
+
+function syncNativeSelectedChatStyle(panelHost: HTMLElement | null, activeConversationId: string | null): void {
+  if (!panelHost) return;
+  const themeKey: 'dark' | 'light' = panelHost.classList.contains('dark') ? 'dark' : 'light';
+
+  const nativeEl = findNativeSelectedConversationElement(activeConversationId);
+  if (!nativeEl) {
+    // Keep the previously sampled native style for this theme so clicking a
+    // chat before Gemini marks its native row as selected never flashes a
+    // darker/mismatched fallback.
+    applyNativeSelectedStyle(panelHost, cachedNativeSelectedStyle[themeKey]);
+    return;
+  }
+
+  const bgStyle = window.getComputedStyle(nativeEl);
+  const textTarget =
+    (activeConversationId && nativeEl.querySelector<HTMLElement>('a[href*="/app/"]')) ||
+    nativeEl.querySelector<HTMLElement>('.conversation-title, .title') ||
+    nativeEl;
+  const fgStyle = window.getComputedStyle(textTarget);
+
+  const sampled: NativeSelectedStyle = {
+    bg: !isTransparentColor(bgStyle.backgroundColor) ? bgStyle.backgroundColor : undefined,
+    fg: fgStyle.color && !isTransparentColor(fgStyle.color) ? fgStyle.color : undefined,
+    weight: fgStyle.fontWeight || undefined,
+    radius: bgStyle.borderRadius && bgStyle.borderRadius !== '0px' ? bgStyle.borderRadius : undefined
+  };
+
+  if (sampled.bg) {
+    cachedNativeSelectedStyle[themeKey] = sampled;
+  }
+  applyNativeSelectedStyle(panelHost, sampled);
+}
+
+function attachThemeObserver(
+  panelRoot: HTMLElement,
+  overlayLayer: HTMLElement,
+  signal: AbortSignal,
+  onThemeChange?: () => void
+): MutationObserver {
   const getHost = (el: HTMLElement) => (el.getRootNode() as ShadowRoot).host as HTMLElement;
   const panelHost = getHost(panelRoot);
   const overlayHost = getHost(overlayLayer);
@@ -3194,9 +3371,14 @@ function attachThemeObserver(panelRoot: HTMLElement, overlayLayer: HTMLElement, 
     const isMobile = isMobileEnvironment();
     if (panelHost) panelHost.classList.toggle('gp-mobile', isMobile);
     if (overlayHost) overlayHost.classList.toggle('gp-mobile', isMobile);
+
+    onThemeChange?.();
   };
 
-  const observer = new MutationObserver(applyEnvironment);
+  const observer = new MutationObserver(() => {
+    applyEnvironment();
+    window.requestAnimationFrame(() => onThemeChange?.());
+  });
   observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
   window.addEventListener('resize', applyEnvironment, { passive: true, signal });
   window.addEventListener('orientationchange', applyEnvironment, { passive: true, signal });

@@ -117,6 +117,11 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.2.1 — Active Chat Highlighting
+
+- **Selected chat highlighting:** Opening a chat inside a project or folder now highlights its row in the extension sidebar across clicks, SPA navigation, rescans, and light/dark theme switches.
+- **Native Gemini styling:** Mirrors Gemini's own selected conversation background, text color, weight, and radius (cached per theme so the initial click never flashes too dark before Gemini updates its native selection), with theme-aware fallbacks.
+
 ### v2.2.0 — Security, Performance & Sync Hardening
 
 - **Performance & leak fixes:** Eliminated streaming CPU spikes and slow-tab warnings by debouncing/scoping DOM observers, short-circuiting menu `TreeWalker` scans when no menu is open, caching feature settings, and adding `AbortController`-backed `destroy()` cleanup for the projects panel, workspace drawer, and modals.

@@ -66,7 +66,7 @@ import {
 import { installSidebarInspector } from './sidebarInspector';
 import { CHAT_DRAG_MIME, createProjectsPanel } from './ui/projectsPanel';
 
-const BUILD_MARKER = '2.2.0';
+const BUILD_MARKER = '2.2.1';
 const HIDDEN_ATTR = 'data-gp-native-hidden';
 const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
@@ -955,6 +955,7 @@ function rescanSidebar() {
   ensureNativeRowsDraggable();
   syncNativeChatsFromDom();
   applyNativeChatVisibility();
+  panel?.setActiveConversation(getConversationId(window.location.href));
   renderPanelIfChanged();
 }
 
@@ -963,6 +964,7 @@ function installLifecycleRescans() {
   window.addEventListener('focus', () => scheduleRescan(0));
   window.addEventListener('resize', () => scheduleRescan(), { passive: true });
   onSpaNavigation(() => {
+    panel?.setActiveConversation(getConversationId(window.location.href));
     if (!sidebarRoot?.isConnected) {
       ensureRootObserver();
     }
@@ -1012,6 +1014,7 @@ function ensurePanel() {
       },
       onNewChat: (projectId) => handleNewChatInProject(projectId),
       onNavigateToChat: (conversationId, projectId) => {
+        panel?.setActiveConversation(conversationId);
         if (projectId) {
           activeProjectId = projectId;
           panel?.setActiveProject(projectId);
@@ -1031,6 +1034,7 @@ function ensurePanel() {
       }
     });
     panelHost = host;
+    panel.setActiveConversation(getConversationId(window.location.href));
     // Gemini replaces the sidebar's internal scroll region when switching
     // between Chat and Spark while preserving the outer bard-sidenav node.
     // A new host always needs an initial render even when state is unchanged.
@@ -1688,7 +1692,8 @@ function getRenderKey(): string {
     })
     .sort()
     .join('|');
-  return `${state.uiPrefs.projectsCollapsed}|${state.uiPrefs.foldersCollapsed}|${Array.from(state.collapsedProjectIds).sort().join(',')}|${projects}|${chats}`;
+  const activeConversationId = getConversationId(window.location.href) ?? '';
+  return `${activeConversationId}|${state.uiPrefs.projectsCollapsed}|${state.uiPrefs.foldersCollapsed}|${Array.from(state.collapsedProjectIds).sort().join(',')}|${projects}|${chats}`;
 }
 
 function runStage(name: string, fn: () => void) {
