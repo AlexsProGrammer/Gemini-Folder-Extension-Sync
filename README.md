@@ -16,8 +16,42 @@ npm install
 npm run build:all
 ```
 
-- **Firefox (desktop) / Zen:** the `.xpi` can be installed directly through the browser's extension settings — open `about:addons` → gear icon → *Install Add-on From File…* and pick the signed `.xpi`. Unsigned builds only load temporarily via `about:debugging#/runtime/this-firefox`; to get a permanently installable, signed `.xpi`, follow [`FIREFOX_SIGNING.md`](FIREFOX_SIGNING.md).
-- **Chrome / Chromium (Chrome, Brave, Edge):** Chrome cannot install extensions from files outside the Web Store, so the build has to be loaded unpacked: open `chrome://extensions` → enable *Developer mode* → *Load unpacked* → select `extension/dist/chrome`.
+#### Firefox (desktop) / Zen
+
+`npm run build:all` outputs an unpacked directory at `extension/dist/firefox` — it does not generate an `.xpi` automatically.
+
+**Option A — Signed `.xpi` (recommended, works on standard Firefox & Android):**
+1. Create a signed unlisted `.xpi` by following [`FIREFOX_SIGNING.md`](FIREFOX_SIGNING.md).
+2. Open `about:addons` → gear icon → *Install Add-on From File…* and select the signed `.xpi`.
+
+**Option B — Unsigned `.xpi` (permanent install via `about:config`):**
+1. Zip the **contents** of `extension/dist/firefox` (so `manifest.json` is at the archive root, not inside a subfolder) and name it `.xpi`:
+   - **Linux / macOS:**
+     ```bash
+     cd extension/dist/firefox
+     zip -r ../firefox.xpi .
+     ```
+   - **Windows (PowerShell):**
+     ```powershell
+     Compress-Archive -Path extension\dist\firefox\* -DestinationPath extension\dist\firefox.zip -Force
+     Rename-Item extension\dist\firefox.zip firefox.xpi
+     ```
+     *(On Windows, `npm run package:firefox` also produces a clean upload ZIP without source maps under `extension/release/`.)*
+2. Enable unsigned extensions (**Firefox Developer Edition, Nightly, ESR, or Zen Browser** — standard release Firefox ignores this setting):
+   - Open `about:config` and accept the risk warning.
+   - Search for `xpinstall.signatures.required` and toggle it to **`false`**.
+3. Open `about:addons` → gear icon → *Install Add-on From File…* and select `extension/dist/firefox.xpi`.
+
+**Option C — Temporary load (works on standard Firefox, no flags):**
+- Open `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on…* → select `extension/dist/firefox/manifest.json`. The extension stays loaded until the browser restarts.
+
+#### Chrome / Chromium (Chrome, Brave, Edge)
+
+Chrome cannot install extensions from files outside the Web Store, so the build must be loaded unpacked:
+
+1. Open `chrome://extensions` (or `brave://extensions` / `edge://extensions`).
+2. Toggle **Developer mode** ON (top-right corner).
+3. Click **Load unpacked** and select the `extension/dist/chrome` folder.
 
 ### 2. Sync backend (optional)
 
@@ -67,16 +101,7 @@ See [`backend/README.md`](backend/README.md) for the detailed install (Docker, N
 
 ### Extension
 
-```bash
-cd extension
-npm install
-npm run build:all         # outputs dist/chrome and dist/firefox
-```
-
-Then load it:
-
-- **Chrome/Brave/Edge (desktop):** `chrome://extensions` → Developer mode → *Load unpacked* → select `extension/dist/chrome`
-- **Firefox/Zen (desktop):** install the signed `.xpi` via `about:addons` → *Install Add-on From File…* (see [`FIREFOX_SIGNING.md`](FIREFOX_SIGNING.md)), or load an unsigned build temporarily via `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on* → pick any file in `extension/dist/firefox`
+See [Installation → 1. Browser extension](#1-browser-extension) above for building, creating the `.xpi`, enabling developer mode / unsigned extensions, and loading into Chrome, Firefox, or Zen.
 
 ### Mobile
 
