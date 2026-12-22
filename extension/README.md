@@ -70,11 +70,29 @@ Everything else — encryption, per-account workspaces, hierarchy, prompt librar
 
 ## Install (from source)
 
-1. Build: `npm install && npm run build:all`.
-2. Open `chrome://extensions` (or Zen/Firefox `about:debugging#/runtime/this-firefox`).
-3. Enable `Developer mode`.
-4. Click `Load unpacked` (Chrome) or `Load Temporary Add-on` (Firefox/Zen).
-5. Select `dist/chrome` or `dist/firefox`.
+### Build Requirements
+
+- **OS:** Linux, macOS, or Windows
+- **Node.js:** v20 LTS or newer (includes `npm`) — download from https://nodejs.org/
+
+### Build Steps
+
+From the `extension/` directory (or the root of the submitted source archive):
+
+1. Install exact dependencies:
+   ```bash
+   npm ci
+   ```
+2. Build the extension:
+   - Firefox / Zen only: `npm run build:firefox` → outputs `dist/firefox/`
+   - Chrome / Chromium only: `npm run build:chrome` → outputs `dist/chrome/`
+   - Both targets: `npm run build:all`
+
+### Load in Browser
+
+1. Open `chrome://extensions` (Chrome/Brave/Edge) or `about:debugging#/runtime/this-firefox` (Firefox/Zen).
+2. Enable `Developer mode` (Chromium only).
+3. Click `Load unpacked` → select `dist/chrome` (Chromium), or `Load Temporary Add-on` → select `dist/firefox/manifest.json` (Firefox/Zen).
 
 ## Install from Upstream Releases
 
