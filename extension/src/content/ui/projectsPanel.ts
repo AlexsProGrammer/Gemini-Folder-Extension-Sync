@@ -107,10 +107,6 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   const projectMenu = createProjectMenu(overlayLayer, signal);
   const toast = createToast(overlayLayer);
   const targetPicker = createTargetPickerModal(overlayLayer, signal);
-  const detailsModal = createDetailsModal(overlayLayer, (project, systemPrompt, notes) => {
-    options.onSaveProject({ ...project, systemPrompt, notes, updatedAt: Date.now() });
-    showToast(systemPrompt || notes ? 'Project details saved' : 'Project details cleared');
-  });
 
   // Tracks the project that should receive system-prompt injection for new chats.
   let activeProjectId: string | null = null;
@@ -490,10 +486,6 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     });
   }
 
-  function openDetailsModal(project: Project) {
-    detailsModal.open(project);
-  }
-
   function updateIconButton() {
     if (iconButton) {
       // Use currentColor (undefined) for Black option to adapt to theme
@@ -714,7 +706,6 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     projectMenu.close();
     chatMenu.close();
     targetPicker.close();
-    detailsModal.close();
     drawer.close();
     toast.hide();
   }
@@ -727,7 +718,6 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     unsubscribePrompts();
     drawer.destroy();
     modal.element.remove();
-    detailsModal.element.remove();
     projectMenu.element.remove();
     chatMenu.element.remove();
     targetPicker.element.remove();
@@ -740,7 +730,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     destroy,
     showToast,
     openCreateModal,
-    openDetailsModal,
+    openWorkspaceDrawer,
     openTargetPicker,
     showChatMenuFallback,
     updateSyncStatus,
@@ -790,8 +780,15 @@ export function renderProjectsSection(
         Number(b.isPinned === true) - Number(a.isPinned === true) || b.updatedAt - a.updatedAt
       );
 
-  const renderChatRows = (project: Project, accentColor: string, isExpanded: boolean, chats: ChatRef[]): string => {
+  const renderChatRows = (
+    project: Project,
+    accentColor: string,
+    isExpanded: boolean,
+    chats: ChatRef[],
+    hasChildren: boolean
+  ): string => {
     if (!isExpanded) return '';
+    if (!chats.length && hasChildren) return '';
 
     return `
           <div class="gp-project-chats">
@@ -836,7 +833,7 @@ export function renderProjectsSection(
     const chats = chatsOf(project.id);
     const hasDescendants = children.length > 0 || chats.length > 0;
 
-    const chatRows = renderChatRows(project, accentColor, isExpanded, chats);
+    const chatRows = renderChatRows(project, accentColor, isExpanded, chats, children.length > 0);
     const childRows = isExpanded && children.length
       ? `<div class="gp-project-children">${children.map((child) => renderNode(child, depth + 1, nextVisited)).join('')}</div>`
       : '';
@@ -2218,121 +2215,6 @@ function ensureOverlayLayer(shadow: ShadowRoot): HTMLElement {
         margin: 4px 8px;
       }
 
-      /* ---------- System prompt & notes modal ---------- */
-
-      .gp-details-modal {
-        --gp-content-width: 560px;
-        gap: 14px;
-        max-width: calc(100vw - 32px);
-      }
-
-      .gp-details-body {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        width: 100%;
-      }
-
-      .gp-details-field {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        width: 100%;
-      }
-
-      .gp-details-label-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-      }
-
-      .gp-details-label {
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--gp-fg);
-        font-family: var(--gp-font);
-      }
-
-      .gp-details-hint {
-        margin: 0;
-        font-size: 12px;
-        line-height: 16px;
-        color: var(--gp-muted);
-        font-family: var(--gp-font);
-      }
-
-      .gp-details-textarea {
-        width: 100%;
-        min-height: 96px;
-        max-height: 320px;
-        resize: vertical;
-        border: 1px solid var(--gp-border);
-        border-radius: 12px;
-        background: var(--gp-input-bg);
-        color: var(--gp-fg);
-        font-family: var(--gp-font);
-        font-size: 13.5px;
-        line-height: 1.55;
-        padding: 12px 14px;
-        outline: none;
-        box-sizing: border-box;
-        overflow-y: auto;
-        transition: border-color var(--gp-transition), box-shadow var(--gp-transition), background var(--gp-transition);
-      }
-
-      .gp-details-textarea-tall {
-        min-height: 150px;
-      }
-
-      .gp-details-textarea::placeholder {
-        color: var(--gp-muted);
-        opacity: 0.9;
-      }
-
-      .gp-details-textarea:hover {
-        border-color: var(--gp-selected-border);
-      }
-
-      .gp-details-textarea:focus {
-        border-color: var(--gp-accent);
-        box-shadow: 0 0 0 3px var(--gp-focus-ring);
-        background: var(--gp-surface);
-      }
-
-      .gp-details-actions {
-        display: flex;
-        justify-content: flex-end;
-        align-items: center;
-        gap: 10px;
-        width: 100%;
-        padding-top: 2px;
-      }
-
-      .gp-details-actions .gp-primary {
-        width: auto;
-        min-width: 96px;
-        border-radius: 999px;
-      }
-
-      .gp-ghost-button {
-        min-width: 88px;
-        height: 40px;
-        padding: 0 18px;
-        border: none;
-        border-radius: 999px;
-        background: transparent;
-        color: var(--gp-fg);
-        font-family: var(--gp-font);
-        font-size: 14px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background var(--gp-transition);
-      }
-
-      .gp-ghost-button:hover {
-        background: var(--gp-hover);
-      }
-
       /* ---------- Target picker modal ---------- */
 
       .gp-picker-modal {
@@ -2672,95 +2554,6 @@ function createModal(layer: HTMLElement) {
 
   const closeButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="close"]');
   closeButton?.addEventListener('click', () => close());
-
-  return { element: backdrop, open, close };
-}
-
-function createDetailsModal(
-  layer: HTMLElement,
-  onSave: (project: Project, systemPrompt: string, notes: string) => void
-) {
-  const backdrop = document.createElement('div');
-  backdrop.className = 'gp-modal-backdrop';
-  backdrop.innerHTML = `
-    <div class="gp-modal gp-details-modal" role="dialog" aria-modal="true">
-      <div class="gp-modal-header">
-        <span data-gp-modal-title>Project details</span>
-        <button class="gp-modal-close" data-gp-action="close" aria-label="Close">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-        </button>
-      </div>
-      <div class="gp-details-body">
-        <div class="gp-details-field">
-          <div class="gp-details-label-row">
-            <label class="gp-details-label" for="gp-details-prompt">System prompt</label>
-          </div>
-          <p class="gp-details-hint">Custom instructions applied to every chat in this project.</p>
-          <textarea class="gp-details-textarea" id="gp-details-prompt" data-gp-details-prompt rows="5" placeholder="e.g. You are a senior React engineer. Always answer with TypeScript snippets and explain trade-offs."></textarea>
-        </div>
-        <div class="gp-details-field">
-          <div class="gp-details-label-row">
-            <label class="gp-details-label" for="gp-details-notes">Notes</label>
-          </div>
-          <p class="gp-details-hint">Freeform markdown notes for this workspace.</p>
-          <textarea class="gp-details-textarea gp-details-textarea-tall" id="gp-details-notes" data-gp-details-notes rows="8" placeholder="# Notes&#10;- Project specification&#10;- Decisions &amp; open questions"></textarea>
-        </div>
-      </div>
-      <div class="gp-details-actions">
-        <button class="gp-ghost-button" data-gp-action="details-cancel">Cancel</button>
-        <button class="gp-primary" data-gp-action="details-save">Save</button>
-      </div>
-    </div>
-  `;
-  layer.appendChild(backdrop);
-
-  const promptInput = backdrop.querySelector<HTMLTextAreaElement>('[data-gp-details-prompt]');
-  const notesInput = backdrop.querySelector<HTMLTextAreaElement>('[data-gp-details-notes]');
-  let currentProject: Project | null = null;
-
-  const autoGrow = (textarea: HTMLTextAreaElement | null) => {
-    if (!textarea) return;
-    textarea.style.height = 'auto';
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 320)}px`;
-  };
-
-  function open(project: Project) {
-    currentProject = project;
-    if (promptInput) promptInput.value = project.systemPrompt || '';
-    if (notesInput) notesInput.value = project.notes || '';
-    backdrop.style.display = 'flex';
-    autoGrow(promptInput);
-    autoGrow(notesInput);
-    window.setTimeout(() => promptInput?.focus(), 30);
-  }
-
-  function close() {
-    backdrop.style.display = 'none';
-  }
-
-  backdrop.addEventListener('click', (event) => {
-    if (event.target === backdrop) {
-      close();
-    }
-  });
-
-  promptInput?.addEventListener('input', () => autoGrow(promptInput));
-  notesInput?.addEventListener('input', () => autoGrow(notesInput));
-
-  const closeButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="close"]');
-  closeButton?.addEventListener('click', () => close());
-
-  const cancelButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="details-cancel"]');
-  cancelButton?.addEventListener('click', () => close());
-
-  const saveButton = backdrop.querySelector<HTMLButtonElement>('[data-gp-action="details-save"]');
-  saveButton?.addEventListener('click', () => {
-    if (!currentProject) return;
-    onSave(currentProject, promptInput?.value ?? '', notesInput?.value ?? '');
-    close();
-  });
 
   return { element: backdrop, open, close };
 }

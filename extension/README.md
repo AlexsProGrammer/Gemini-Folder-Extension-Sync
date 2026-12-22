@@ -2,8 +2,6 @@
 
 Add local Projects, a Prompt Library, and encrypted multi-device sync to Gemini.
 
-English
-
 > Fork of [linyushuo0818/gemini-folder-extension](https://github.com/linyushuo0818/gemini-folder-extension) — the original local Projects & Prompt Library extension — heavily extended with hierarchical workspaces, per-project System Prompts & Notes, and zero-knowledge encrypted sync to your own backend.
 
 ## What It Does
@@ -118,47 +116,6 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 - Sync Settings modal (server URL, API key with masked inputs, connection tester, global/per-account passphrase switcher) and live sync status badge in the panel header.
 - Panel header badge row: **Prompts** pill (opens the prompt library, live saved-prompt count, add/edit/search), **Config** pill (sync settings) and a **Settings** gear pill with data Export/Import and the Delete-all-local-data danger zone (moved out of the sync modal; Backup/Restore buttons also left the project dialog for the new home).
 - Cross-browser Manifest V3 builds for Chrome and Firefox/Zen.
-
-### v2.0.6
-
-- Fixed the Prompt Library entry being inserted into Gemini's relocated Chat/Task switch during initial page rendering. The input toolbar's Upload & tools control is now preferred, and mode switches are excluded.
-- Refreshed the Prompt Library and editor with neutral light/dark surfaces, unified stronger serif headings, generous concentric corners and equal button insets, full two-line previews, an explicit New Prompt action, keyboard focus states, and save feedback. Peer headings in new/edit prompt and new/edit project dialogs share the same typography.
-- Switched the entry button to native, theme-aware hover styling and added a subtle surface and border to the edit control.
-- Kept the picker within the viewport when its search results or window size change.
-
-### v2.0.4
-
-- Added persistent Project pinning and compact Project menus with action icons.
-- Made chat action menus and Project destinations fit their labels, with viewport bounds and scrolling for large lists.
-- Fixed an idle response-folding scan loop caused by repeated DOM writes.
-
-### v2.0.3
-
-- Renamed the extension to `Gemini Folders — Projects & Prompt Library`.
-- Added the Conversation Index icon to the Chrome toolbar and extension management page, matching the store listing.
-
-### v2.0.2
-
-- Fixed sidebar jitter caused by Projects being mounted beside Gemini's native navigation.
-- Updated chat-history detection for Gemini's current Chat and Spark sidebar layout.
-- Kept Projects visible when Recents is collapsed or the account has no chat history.
-- Restored Projects reliably after switching from Spark back to Chat.
-- Fixed duplicated response-fold controls and Project/chat menus that closed immediately.
-
-### v2.0.1
-
-- Narrowed website access to Gemini only for Chrome Web Store compliance.
-- Removed unused ChatGPT and legacy ChatGPT host access from the extension manifest.
-
-### v2.0.0
-
-- Restores Project support for Gemini's updated sidebar.
-- Improves the New Project window with icon and color selection.
-- Adds clearer handling for chats deleted from Gemini history on another device.
-- Marks missing Project chats instead of breaking the Project list.
-- Improves Project and chat menus for moving, removing, editing, and deleting items.
-- Adds backup and restore controls for local data.
-- Polishes the Prompt Library layout and controls.
 
 ## Notes
 

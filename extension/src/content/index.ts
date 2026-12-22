@@ -999,7 +999,7 @@ function ensurePanel() {
         renderPanelIfChanged(true);
         panel?.openCreateModal(parentId);
       },
-      onEditDetails: (project) => panel?.openDetailsModal(project),
+      onEditDetails: (project) => panel?.openWorkspaceDrawer(project),
       onAddCurrentChat: (projectId) => {
         handleAddCurrentChat(projectId).catch((error) =>
           console.warn('[gemini-projects] add current chat failed', error)
