@@ -1,0 +1,97 @@
+# Privacy Policy — Synced Projects for Gemini
+
+**Last updated:** December 22, 2026  
+**Extension:** Synced Projects for Gemini (Chrome, Edge, Brave, Firefox, Zen)  
+**Source code:** https://github.com/AlexsProGrammer/Gemini-Folder-Extension-Sync
+
+## Overview
+
+**Synced Projects for Gemini** is a local-first, open-source browser extension that organizes Google Gemini (`gemini.google.com`) chats into projects and subfolders, with a prompt library, per-project system prompts/notes, and optional self-hosted encrypted sync.
+
+The developer **does not operate any central server** and **does not collect, receive, sell, or share** your personal data.
+
+---
+
+## 1. Data Processed Locally (No Backend Required)
+
+By default, all data stays exclusively on your device inside browser extension storage (`storage.local` and `storage.session`):
+
+- **Workspace data:** project and folder names, nesting structure, icons/colors, pinning state, chat titles, canonical Gemini chat links (`/app/<id>`), and missing-chat status.
+- **User-created content:** project notes, per-project system prompts, and saved prompts in the Prompt Library.
+- **Account separation:** Google account identifiers (`/u/0/`, `/u/1/`, etc.) are hashed locally using SHA-256 to isolate workspaces. Raw email addresses are never stored or transmitted.
+- **Settings:** UI preferences and feature toggles (such as system prompt injection mode).
+
+You can inspect, export, import, or permanently delete all local data at any time through the extension's Settings modal or by removing the extension.
+
+---
+
+## 2. Optional Self-Hosted Sync
+
+Multi-device sync is **disabled by default**. It only activates if you explicitly configure your own server URL, API key, and passphrase in the Sync Settings modal.
+
+When sync is enabled:
+
+- **Zero-knowledge encryption:** Workspace data is gzip-compressed and encrypted in your browser using **AES-GCM-256** with a key derived from your passphrase via **PBKDF2 (SHA-256, 310,000 iterations)**.
+- **Encrypted payload only:** Only opaque Base64 ciphertext and initialization vectors (IVs) are sent to the server you configured. The backend cannot read your data.
+- **Passphrase handling:** Your passphrase never leaves your browser. By default it is stored only in `storage.session` (cleared when the browser closes). Persistent disk storage is strictly opt-in.
+- **API key & server:** Your API key is sent only as a Bearer token to the server URL you configured to authenticate requests. Each key can be restricted to specific SHA-256 account hashes.
+- **Backend logging:** The open-source sync backend included in this repository stores encrypted blobs in a local SQLite file under your control and redacts authorization headers and client IP addresses from logs.
+
+If you host your own instance of the backend, you act as the sole data controller and operator for that server.
+
+---
+
+## 3. Browser Permissions
+
+The extension requests only the permissions required for its features:
+
+- **`storage`:** Stores workspace data, prompts, and settings locally in the browser (`storage.local`), and holds the optional sync passphrase in memory (`storage.session`) by default.
+- **`https://gemini.google.com/*` (host permission & content scripts):** Renders the projects panel, workspace drawer, and prompt library inside Gemini, inserts system prompts into the composer when triggered, and tracks single-page-app navigation via a lightweight bridge script (`pageBridge.js`).
+- **`https://*/*` and `http://*/*` (optional host permissions):** Not granted automatically. Requested explicitly via user gesture (`grant-permission.html`) only when you configure a self-hosted sync server URL.
+
+No `tabs`, browsing history, cookies, or location permissions are requested.
+
+---
+
+## 4. No Tracking, Telemetry, or Third-Party Sharing
+
+- No analytics, crash reporting, or telemetry.
+- No advertisements or affiliate tracking.
+- No external CDNs, remote fonts, remote code execution, or third-party scripts.
+- No data is transferred to the developer or any third party.
+
+In accordance with the **Chrome Web Store User Data Policy (Limited Use)**, any data accessed by the extension is used solely to provide its user-facing features and is never sold, transferred to third parties, or used for advertising, profiling, or creditworthiness purposes.
+
+---
+
+## 5. GDPR / DSGVO Summary
+
+- **Data minimization & privacy by design:** No account registration with the developer is required; local-only mode sends zero network requests.
+- **Confidentiality & integrity:** Client-side AES-GCM-256 encryption and SHA-256 account hashing protect data if you enable sync.
+- **User rights (access, portability, erasure):**
+  - *Access & Portability:* Export your full workspace to a file from the extension's Settings modal.
+  - *Erasure:* Delete all local data from the extension's Settings modal (or uninstall the extension). If you use the self-hosted backend, delete your data directly on your server (e.g., the SQLite database file).
+
+---
+
+## 6. Third-Party Services
+
+This extension runs on Google Gemini (`https://gemini.google.com`), which is operated by Google. Your use of Gemini itself is governed by Google's own Privacy Policy and Terms of Service. This extension is unofficial and not affiliated with Google.
+
+---
+
+## 7. Open Source & Changes
+
+The full source code for both the extension and the optional sync backend is publicly available for audit at:
+
+https://github.com/AlexsProGrammer/Gemini-Folder-Extension-Sync
+
+Material changes to this policy will be committed to this file along with an updated "Last updated" date.
+
+---
+
+## 8. Contact
+
+For privacy questions, bug reports, or security issues, please open an issue on GitHub:
+
+https://github.com/AlexsProGrammer/Gemini-Folder-Extension-Sync/issues
