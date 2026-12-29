@@ -278,10 +278,21 @@ export class SyncEngine {
   private debounceWakers = new Map<string, () => void>();
   private inFlightPulls = new Map<string, Promise<void>>();
   private online = isOnline();
+  private accountGate: (accountHash: string) => boolean = () => true;
+
+  /** No request is made for an account the gate rejects. */
+  setAccountGate(gate: (accountHash: string) => boolean): void {
+    this.accountGate = gate;
+  }
+
+  /** Shows in this tab only that sync waits for the account to be confirmed. */
+  showAccountUnconfirmed(accountHash: string): void {
+    this.setStatus(accountHash, 'locked', 'Account not confirmed — sync is paused.', false);
+  }
 
   /** A status another tab reported, delivered by the background script. */
   applyRemoteStatus(detail: SyncStatusDetail): void {
-    if (!detail?.accountId || !detail.status) return;
+    if (!detail?.accountId || !detail.status || !this.accountGate(detail.accountId)) return;
     this.statuses.set(detail.accountId, detail.status);
     if (detail.message) {
       this.statusMessages.set(detail.accountId, detail.message);
@@ -406,7 +417,7 @@ export class SyncEngine {
    */
   schedulePush(accountHash: string, snapshot?: WorkspacePayload): void {
     if (!accountHash || this.pausedAccounts.has(accountHash)) return;
-    if (!this.keys.has(accountHash)) {
+    if (!this.keys.has(accountHash) || !this.accountGate(accountHash)) {
       return;
     }
 
@@ -541,6 +552,8 @@ export class SyncEngine {
   }
 
   private async executePush(accountHash: string): Promise<void> {
+    // The workspace stays marked dirty and is pushed once confirmed.
+    if (!this.accountGate(accountHash)) return;
     const inFlight = this.inFlightPushes.get(accountHash);
     if (inFlight) {
       // A push is already running; coalesce this trigger into a follow-up.
@@ -649,7 +662,10 @@ export class SyncEngine {
         // The workspace is already saved and marked dirty.
         await this.waitForDebounce(accountHash, delayMs);
         const key = this.keys.get(accountHash);
-        if (this.enqueueSeq.get(accountHash) !== seq || !key || this.pausedAccounts.has(accountHash)) {
+        if (
+          this.enqueueSeq.get(accountHash) !== seq || !key ||
+          this.pausedAccounts.has(accountHash) || !this.accountGate(accountHash)
+        ) {
           return;
         }
         if (!this.online) {
@@ -893,7 +909,7 @@ export class SyncEngine {
    * version ordering. Aborts gracefully when offline or no key is unlocked.
    */
   async pull(accountHash: string, options?: { force?: boolean }): Promise<void> {
-    if (!accountHash) return;
+    if (!accountHash || !this.accountGate(accountHash)) return;
     if (!options?.force && this.pausedAccounts.has(accountHash)) {
       return;
     }
@@ -1138,6 +1154,8 @@ export class SyncEngine {
     conflict: SyncConflictDetail,
     accountHash: string
   ): Promise<void> {
+    // Keeps the conflict, so it can be resolved after confirmation.
+    if (!this.accountGate(accountHash)) return;
     this.unresolvedConflicts.delete(accountHash);
 
     if (resolution === 'keep_remote') {
@@ -1204,7 +1222,7 @@ export class SyncEngine {
     emit(SYNC_CONFLICT_EVENT, { accountId: accountHash });
   }
 
-  private setStatus(accountId: string, status: SyncStatus, message?: string): void {
+  private setStatus(accountId: string, status: SyncStatus, message?: string, relay = true): void {
     this.statuses.set(accountId, status);
     if (message) {
       this.statusMessages.set(accountId, message);
@@ -1215,7 +1233,7 @@ export class SyncEngine {
     emit(SYNC_STATUS_EVENT, detail);
     // Other tabs hear about it through the background script: a
     // BroadcastChannel would be shared with the page.
-    void runtimeSendMessage({ action: 'SYNC_STATUS_RELAY', detail }).catch(() => undefined);
+    if (relay) void runtimeSendMessage({ action: 'SYNC_STATUS_RELAY', detail }).catch(() => undefined);
   }
 }
 

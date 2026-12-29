@@ -117,7 +117,7 @@ function parseBackupText(text: string): BackupData | null {
  * backup. This makes a restore work even when the account partition exists
  * but its contents were deleted (the "delete all, then re-import" flow).
  */
-function mergeWorkspaces(existing: WorkspacePayload, imported: WorkspacePayload): WorkspacePayload {
+export function mergeWorkspaces(existing: WorkspacePayload, imported: WorkspacePayload): WorkspacePayload {
   const projects = { ...existing.projects };
   Object.entries(imported.projects).forEach(([id, project]) => {
     if (!projects[id]) projects[id] = project;

@@ -103,7 +103,8 @@ Download the latest zip from the [GitHub Releases](https://github.com/linyushuo0
 
 - Projects, notes, prompts, and system prompts are stored locally with browser extension storage.
 - When sync is configured, all data is gzip-compressed and AES-GCM-256 encrypted client-side before leaving the browser; only ciphertext reaches your backend. Passphrases are stored in `storage.session` by default (cleared on browser exit) unless you explicitly opt in to persistent disk storage.
-- Account identifiers are SHA-256 hashed locally; raw emails are never stored or transmitted by the extension.
+- Account identifiers are SHA-256 hashed locally. The account email is stored locally in the browser and is never sent.
+- The local vault prevents casual reading of the extension storage. It does not protect against someone with access to your browser profile.
 - Optional host permissions for your self-hosted sync server are requested only when you configure sync (via a user-gesture-safe extension permission page); unused `"tabs"` permissions were removed.
 - The extension does not require a separate account and contacts only the server URL you explicitly configure — no telemetry or third-party calls.
 - Gemini itself still runs on Google's website, so Gemini account activity is governed by Google's own policies.
@@ -117,6 +118,10 @@ For local testing, build first and load the folder containing the generated `man
 The Prompt Library uses the color roles, typography scale, and form structure from the [MCP Apps for Claude UI kit](https://www.figma.com/community/file/1597641111449594397/mcp-apps-for-claude): 14px body text, 40px inputs, 36px buttons, and 16px textarea padding. Forms use the Primary surface with separate container, control, and secondary-button border strengths. Fonts use system fallbacks when Google Sans Flex or JetBrains Mono is unavailable; no font files are bundled. Peer headings in the library, prompt editors, and project dialogs share the same 24px sans-serif type with weight 600. The unified sans headings and 28px panel, 16px row, and 12px control corners are project adaptations rather than the kit's default desktop component specifications.
 
 ## Current Version
+
+### v2.2.6 — Account Identity
+- The account is read from Google's account button only.
+- Sync pauses while the account is not confirmed.
 
 ### v2.2.5 — Page Isolation
 - Sync settings, backups and data removal moved to the extension's own page.

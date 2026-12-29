@@ -92,7 +92,8 @@ describe('private events', () => {
     await engine.resolveConflictResolution('keep_remote', { localState: local, remoteState: remote }, ACCOUNT);
 
     for (const name of ['someone@example.com', 'other@example.com']) {
-      document.body.innerHTML = `<a aria-label="Google Account: ${name}"></a>`;
+      document.body.innerHTML =
+        `<a href="https://accounts.google.com/SignOutOptions" aria-label="Google Account: ${name}"></a>`;
       await resolveActiveAccountHash();
     }
 

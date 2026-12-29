@@ -3,23 +3,23 @@ import { storageLocalGet, storageLocalSet } from './webext';
 const ACCOUNT_INDEX_PATTERN = /\/u\/(\d+)/;
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
-const PROFILE_BADGE_SELECTORS = [
-  'a[aria-label*="@"]',
-  'button[aria-label*="@"]',
-  'img[alt*="@"]'
-] as const;
+/** The account button in Google's top bar: the only element identity is read from. */
+const ACCOUNT_BUTTON_SELECTOR = 'a[href*="accounts.google.com/SignOutOptions"]';
+/** Page areas that hold user or model content, which can contain any link. */
+const CONTENT_AREAS = 'main, [contenteditable], rich-textarea, user-query, model-response, message-content';
+
+const FALLBACK_PREFIX = 'account_index_';
+/** Highest `/u/<n>` index whose fallback workspace is recognized. */
+const MAX_ACCOUNT_INDEX = 20;
 
 /**
- * Additional identity probes: Google renders the account email in the
- * one-google-bar avatar button under several shapes; scanning these keeps
- * identity resolution working when the primary badge selectors miss.
+ * How certain the active account is. `unknown` carries the hash of the local
+ * fallback workspace of this URL index; it is never synced.
  */
-const EXTENDED_IDENTITY_SELECTORS = [
-  '[data-ogsr-email]',
-  'a.gb_B[aria-label]',
-  'a.gb_d[aria-label]',
-  '[aria-label][data-identity-email]'
-] as const;
+export type AccountResolution =
+  | { state: 'confirmed'; email: string; hash: string }
+  | { state: 'remembered'; hash: string }
+  | { state: 'unknown'; hash: string };
 
 /**
  * Persistent account identity registry.
@@ -103,13 +103,29 @@ export async function rememberAccountIdentity(
   }
 }
 
+/** True for the hash of a `/u/<n>` fallback ID, which belongs to no known account. */
+export async function isFallbackAccountHash(accountHash: string): Promise<boolean> {
+  return (await findFallbackIdentifier(accountHash)) !== null;
+}
+
+export function getFallbackAccountHash(accountIndex: string): Promise<string> {
+  return getAccountIdHash(`${FALLBACK_PREFIX}${accountIndex}`);
+}
+
+async function findFallbackIdentifier(accountHash: string): Promise<string | null> {
+  for (let index = 0; index < MAX_ACCOUNT_INDEX; index += 1) {
+    if ((await getFallbackAccountHash(String(index))) === accountHash) return `${FALLBACK_PREFIX}${index}`;
+  }
+  return null;
+}
+
 /**
  * Resolves the raw identifier that owns a workspace partition hash. Returns
  * null when the identity is unknown in this context — the caller must then
  * treat the partition as locked rather than fabricating a new one.
  */
 export async function getRawIdentifierForHash(accountHash: string): Promise<string | null> {
-  const memory = memoryByHash.get(accountHash);
+  const memory = memoryByHash.get(accountHash) ?? (await findFallbackIdentifier(accountHash));
   if (memory) return memory;
 
   try {
@@ -124,13 +140,13 @@ export async function getRawIdentifierForHash(accountHash: string): Promise<stri
     console.warn('[gemini-projects] identity registry read failed', error);
   }
 
-  // Last resort: resolve from the live DOM and accept only when the derived
-  // hash matches the requested partition exactly.
-  const domIdentifier = resolveAccountRawIdentifier();
-  const domHash = await getAccountIdHash(domIdentifier);
-  if (domHash === accountHash) {
-    void rememberAccountIdentity(domIdentifier, accountHash, getAccountIndex());
-    return domIdentifier;
+  // Last resort: the account button, accepted only when the derived hash
+  // matches the requested partition exactly.
+  for (const email of readAccountButtonEmails()) {
+    if ((await getAccountIdHash(email)) === accountHash) {
+      void rememberAccountIdentity(email, accountHash);
+      return email;
+    }
   }
   return null;
 }
@@ -195,141 +211,109 @@ export function normalizeCanonicalChatUrl(rawUrl: string | undefined, conversati
   }
 }
 
-function extractEmailFromText(text: string): string | null {
-  if (!text) return null;
-  const match = text.match(EMAIL_PATTERN);
-  return match?.[0] ?? null;
-}
+/** Distinct emails shown by Google's account button. */
+export function readAccountButtonEmails(): string[] {
+  const emails = new Map<string, string>();
+  if (typeof document === 'undefined') return [];
 
-function extractEmailFromAttributes(node: Element): string | null {
-  const attributes = ['aria-label', 'alt', 'title', 'data-ogsr-email', 'data-identity-email'];
-  for (const attribute of attributes) {
-    const email = extractEmailFromText(node.getAttribute(attribute) || '');
-    if (email) return email;
-  }
-  return null;
-}
-
-export function resolveAccountRawIdentifierCandidates(): string[] {
-  const candidates: string[] = [];
-  if (typeof document === 'undefined') return candidates;
-
-  for (const selector of [...PROFILE_BADGE_SELECTORS, ...EXTENDED_IDENTITY_SELECTORS]) {
-    let nodes: NodeListOf<Element>;
+  document.querySelectorAll<HTMLAnchorElement>(ACCOUNT_BUTTON_SELECTOR).forEach((link) => {
+    if (link.closest(CONTENT_AREAS)) return;
     try {
-      nodes = document.querySelectorAll(selector);
+      const url = new URL(link.href);
+      if (url.hostname !== 'accounts.google.com' || !url.pathname.startsWith('/SignOutOptions')) return;
     } catch {
-      continue;
+      return;
     }
-    for (const node of Array.from(nodes)) {
-      const email = extractEmailFromAttributes(node);
-      if (email && !candidates.includes(email)) candidates.push(email);
-    }
-  }
-  return candidates;
+    const label = `${link.getAttribute('aria-label') ?? ''} ${link.getAttribute('title') ?? ''}`;
+    const email = label.match(EMAIL_PATTERN)?.[0];
+    if (email) emails.set(email.toLowerCase(), email);
+  });
+  return Array.from(emails.values());
 }
 
-export function resolveAccountRawIdentifier(): string {
-  const candidates = resolveAccountRawIdentifierCandidates();
-  if (candidates.length > 0) return candidates[0];
-  return `account_index_${getAccountIndex()}`;
-}
-
-/** Reads the sticky identity recorded for a /u/<index>/ URL scope, if any. */
-async function readStickyIdentity(accountIndex: string): Promise<string | null> {
+async function readRegistry(): Promise<AccountIdentityRegistry> {
   try {
     const result = await storageLocalGet<Record<string, unknown>>([IDENTITY_REGISTRY_KEY]);
-    const registry = asRegistry(result[IDENTITY_REGISTRY_KEY]);
-    const sticky = registry.byIndex[accountIndex];
-    if (sticky && !sticky.startsWith('account_index_')) return sticky;
+    return asRegistry(result[IDENTITY_REGISTRY_KEY]);
   } catch (error) {
-    console.warn('[gemini-projects] sticky identity lookup failed', error);
+    console.warn('[gemini-projects] identity registry read failed', error);
+    return emptyRegistry();
   }
-  return null;
+}
+
+/** Reads the identity recorded for a /u/<index>/ URL scope, if any. */
+async function readRememberedEmail(accountIndex: string): Promise<string | null> {
+  const remembered = (await readRegistry()).byIndex[accountIndex];
+  return remembered && !remembered.startsWith(FALLBACK_PREFIX) ? remembered : null;
 }
 
 /**
- * Resolves the raw identifier with the sticky index map: when the profile
- * badge cannot be read right now, the last email observed at this URL index
- * is reused so the account keeps the same workspace partition.
- *
- * With several Google accounts signed in, the header and account switcher can
- * expose more than one email at once; first-match DOM order is NOT guaranteed
- * to reflect the active account. When the scan is ambiguous, the identity
- * already confirmed for this /u/<index>/ scope wins over an arbitrary first
- * candidate, so a background account's email can never silently hijack the
- * active account's workspace partition.
+ * Resolves the active account. Only the account button confirms it. With
+ * several emails shown, only the remembered one is accepted, so another
+ * account can never take over the workspace.
  */
-export async function resolveStableAccountRawIdentifier(): Promise<string> {
+export async function resolveAccount(): Promise<AccountResolution> {
   const accountIndex = getAccountIndex();
-  const candidates = resolveAccountRawIdentifierCandidates();
+  const emails = readAccountButtonEmails();
+  const remembered = await readRememberedEmail(accountIndex);
+  const email = emails.length === 1
+    ? emails[0]
+    : emails.find((candidate) => candidate.toLowerCase() === remembered?.toLowerCase());
 
-  if (candidates.length > 0) {
-    let chosen = candidates[0];
-    if (candidates.length > 1) {
-      const sticky = await readStickyIdentity(accountIndex);
-      if (sticky) {
-        chosen = sticky;
-        console.info(
-          `[gemini-projects] ambiguous identity scan; using sticky identity for /u/${accountIndex}`,
-          JSON.stringify({ candidates, chosen })
-        );
-      } else {
-        console.info(
-          '[gemini-projects] ambiguous identity scan without a sticky identity; using first candidate',
-          JSON.stringify({ candidates, chosen })
-        );
-      }
-    }
-    void rememberAccountIdentity(chosen, await getAccountIdHash(chosen), accountIndex);
-    return chosen;
+  if (email) {
+    const hash = await getAccountIdHash(email);
+    await rememberAccountIdentity(email, hash, accountIndex);
+    return { state: 'confirmed', email, hash };
   }
-
-  const sticky = await readStickyIdentity(accountIndex);
-  if (sticky) {
-    console.info('[gemini-projects] using sticky identity for account index', accountIndex);
-    void rememberAccountIdentity(sticky, await getAccountIdHash(sticky), accountIndex);
-    return sticky;
+  if (emails.length === 0 && remembered) {
+    return { state: 'remembered', hash: await getAccountIdHash(remembered) };
   }
+  if (emails.length > 1) {
+    console.info('[gemini-projects] several accounts shown; none can be confirmed', emails.length);
+  }
+  return { state: 'unknown', hash: await getFallbackAccountHash(accountIndex) };
+}
 
-  return `account_index_${accountIndex}`;
+/** `alice@example.com` -> `a…@example.com`, for console output. */
+export function maskEmail(value: string): string {
+  const at = value.indexOf('@');
+  return at > 0 ? `${value[0]}…${value.slice(at)}` : value;
 }
 
 export interface AccountIdentityDebugInfo {
   accountIndex: string;
-  /** All distinct emails the current DOM exposes, in scan order. */
-  candidates: string[];
-  resolvedRawIdentifier: string;
+  state: AccountResolution['state'];
   accountHash: string;
+  /** Masked emails the account button shows. */
+  candidates: string[];
   registry: AccountIdentityRegistry;
 }
 
 /** Diagnostic snapshot for comparing identity resolution across windows/devices. */
 export async function debugAccountIdentity(): Promise<AccountIdentityDebugInfo> {
-  const accountIndex = getAccountIndex();
-  const candidates = resolveAccountRawIdentifierCandidates();
-  const resolvedRawIdentifier = await resolveStableAccountRawIdentifier();
-  const accountHash = await getAccountIdHash(resolvedRawIdentifier);
-  let registry = emptyRegistry();
-  try {
-    const result = await storageLocalGet<Record<string, unknown>>([IDENTITY_REGISTRY_KEY]);
-    registry = asRegistry(result[IDENTITY_REGISTRY_KEY]);
-  } catch {
-    // Registry unreadable: report the empty shape, resolution still worked.
-  }
-  return { accountIndex, candidates, resolvedRawIdentifier, accountHash, registry };
+  const resolution = await resolveAccount();
+  const registry = await readRegistry();
+  const mask = (record: Record<string, string>) =>
+    Object.fromEntries(Object.entries(record).map(([key, value]) => [key, maskEmail(value)]));
+  return {
+    accountIndex: getAccountIndex(),
+    state: resolution.state,
+    accountHash: resolution.hash,
+    candidates: readAccountButtonEmails().map(maskEmail),
+    registry: { byHash: mask(registry.byHash), byIndex: mask(registry.byIndex) }
+  };
 }
 
 /**
- * Clears the sticky per-index identity map so identity is re-resolved from the
- * page. `byHash` is deliberately kept: it is required to decrypt existing
- * local vault partitions and deleting it would lock the user out of data.
+ * Clears the per-index identity map so identity is re-resolved from the page.
+ * `byHash` is deliberately kept: it is required to decrypt existing local vault
+ * partitions and deleting it would lock the user out of data.
  */
 export async function resetStickyAccountIdentities(): Promise<void> {
   try {
-    const result = await storageLocalGet<Record<string, unknown>>([IDENTITY_REGISTRY_KEY]);
-    const registry = asRegistry(result[IDENTITY_REGISTRY_KEY]);
+    const registry = await readRegistry();
     registry.byIndex = {};
+    memoryByIndex.clear();
     await storageLocalSet({ [IDENTITY_REGISTRY_KEY]: registry });
     console.info('[gemini-projects] sticky per-index identities cleared; identity will be re-resolved from the page');
   } catch (error) {
@@ -350,8 +334,4 @@ export async function getAccountIdHash(rawIdentifier: string): Promise<string> {
     .join('');
   accountIdHashCache.set(normalized, hash);
   return hash;
-}
-
-export async function resolveAccountHash(): Promise<string> {
-  return getAccountIdHash(resolveAccountRawIdentifier());
 }

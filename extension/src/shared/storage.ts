@@ -28,7 +28,7 @@ import { applySyncMetaUpdate, normalizeSyncMeta } from './syncMeta';
 import { normalizeServerUrl } from './serverOrigin';
 import { requestCancelPendingPush } from './syncClient';
 import { emit, on } from './eventBus';
-import { getRawIdentifierForHash, normalizeCanonicalChatUrl } from './account';
+import { getRawIdentifierForHash, isFallbackAccountHash, normalizeCanonicalChatUrl } from './account';
 import { isLocalVaultEnvelope, openWorkspaceEnvelope, sealWorkspaceEnvelope, VaultLockedError, type VaultMeta } from './vault';
 
 export const STORAGE_KEY = 'gemini_projects_v1';
@@ -391,6 +391,10 @@ async function getWorkspaceUnlocked(accountHash: string, insideLock: boolean): P
     }
   }
 
+  // A fallback ID belongs to nobody: it must not claim the legacy data, and
+  // nothing is written until the user creates something there.
+  if (await isFallbackAccountHash(accountHash)) return createEmptyWorkspace(accountHash);
+
   return insideLock ? migrateLegacyDataUnlocked(accountHash) : migrateLegacyData(accountHash);
 }
 
@@ -534,6 +538,7 @@ export function seedWorkspacePrompts(
   tagMeta?: Record<string, TagMeta>
 ): Promise<boolean> {
   return withWorkspaceLock(accountHash, async () => {
+    if (await isFallbackAccountHash(accountHash)) return false;
     const workspace = await getWorkspaceUnlocked(accountHash, true);
     if (workspace.version !== 1 || workspace.prompts.length > 0) {
       return false;

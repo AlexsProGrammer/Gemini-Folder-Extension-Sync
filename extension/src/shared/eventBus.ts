@@ -13,6 +13,7 @@ export interface BusEvents {
   'gemini-workspace:workspace-updated': { accountId: string };
   'gemini-workspace:account-changed': AccountChangeDetail;
   'gemini-workspace:vault-locked': { accountId: string };
+  'gemini-workspace:account-state': { accountId: string };
   'gemini-projects:feature-settings-changed': FeatureSettings;
 }
 

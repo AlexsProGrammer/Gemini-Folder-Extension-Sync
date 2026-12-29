@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.6 (Extension) / 0.2.5 (Backend) — Account Identity
+
+- **The account is read from Google's account button only:** Email addresses in chats, images or the message box are no longer mistaken for your account.
+- **Sync pauses when the account is not certain:** The panel shows **Account not confirmed**. If the account is remembered from before, **Confirm account** resumes sync for this page. Otherwise changes go to a separate local workspace that is never synced.
+- **Data saved before the account was recognized:** When the account is confirmed, the extension asks whether to add that data to it.
+- **Account switch:** The active project and pending new chat of the previous account are cleared.
+- **No emails in the console:** Emails are left out or masked, including in the debug report.
+- **Privacy policy corrected:** Your email **is** stored locally in the browser. It is never sent.
+- **Backend:** The example nginx config logs only the first 8 characters of the account ID.
+
 ## 2.2.5 (Extension) / 0.2.4 (Backend) — Page Isolation
 
 - **Sync settings have their own page:** Server URL, API key, passphrase, connection test, backup export/import and "Delete all local data" moved from the dialog inside Gemini to an extension page. Open it with **Open sync settings** in the settings dialog, or from the browser's extension options. The dialog in Gemini keeps the feature switches and shows the sync status.

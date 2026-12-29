@@ -2,7 +2,7 @@ import { ChatRef, Project, ProjectIcon, RuntimeState, SyncConflictDetail, SyncSt
 import { sanitizeGeminiUrl } from '../../shared/schemas';
 import { withActiveAccountScope } from '../../shared/account';
 import { isMobileEnvironment } from '../../shared/env';
-import { getActiveAccountHash } from '../accountWatcher';
+import { getActiveAccountHash, isAccountConfirmed } from '../accountWatcher';
 import { getConversationId } from '../dom/anchors';
 import { getSyncMeta, getWorkspace, getSyncConfig, updateProjectMetadata } from '../../shared/storage';
 import { SYNC_CONFLICT_EVENT, syncEngine } from '../../shared/syncEngine';
@@ -27,6 +27,10 @@ import { PromptPicker } from '../prompts/picker';
 import { promptStore } from '../prompts/store';
 
 export type PanelSection = 'projects' | 'folders';
+export interface AccountNotice {
+  message: string;
+  actions: Array<{ label: string; onClick: () => void }>;
+}
 export type TargetPickerMode = 'project' | 'folder' | 'all';
 
 /** Persists the latest sync status so a recreated panel restores its pill. */
@@ -168,7 +172,8 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         return;
       }
     }
-    openSettingsModal(activeAccountId);
+    // The settings page contacts the server for the account it is given.
+    openSettingsModal(isAccountConfirmed(activeAccountId) ? activeAccountId : '');
   }
 
   const initialAccountHash = getActiveAccountHash();
@@ -190,6 +195,10 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
   const syncNowBadge = createSyncNowBadge(async () => {
     const accountHash = getActiveAccountHash();
     if (!accountHash || manualSyncInFlight) return;
+    if (!isAccountConfirmed(accountHash)) {
+      showToast('Account not confirmed — sync is paused.');
+      return;
+    }
     if (!syncEngine.hasKey(accountHash)) {
       showToast('Sync is locked — enter your passphrase in Sync settings.');
       openSettings();
@@ -258,6 +267,37 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
 
   ensureSyncConflictListener();
 
+  const accountNotice = document.createElement('div');
+  accountNotice.className = 'gp-account-notice';
+  accountNotice.setAttribute('role', 'status');
+
+  function setAccountNotice(notice: AccountNotice | null): void {
+    accountNotice.replaceChildren();
+    if (!notice) {
+      accountNotice.remove();
+      return;
+    }
+    const text = document.createElement('span');
+    text.textContent = notice.message;
+    accountNotice.appendChild(text);
+    notice.actions.forEach(({ label, onClick }) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        onClick();
+      });
+      accountNotice.appendChild(button);
+    });
+    placeAccountNotice();
+  }
+
+  function placeAccountNotice(): void {
+    if (!accountNotice.hasChildNodes()) return;
+    panelRoot.querySelector('[data-gp-sync-header]')?.after(accountNotice);
+  }
+
   // 用于存储当前 state 以供 chatMenu 获取项目列表
   const chatMenu = createChatMenu(overlayLayer, signal);
   targetPicker.setProjectsProvider(() => currentState?.projects ?? []);
@@ -301,6 +341,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       syncHeader.appendChild(syncNowBadge);
       syncHeader.appendChild(settingsBadge);
     }
+    placeAccountNotice();
     attachPanelEvents(state);
     syncNativeSelectedChatStyle(panelHost, activeConversationId);
   }
@@ -767,6 +808,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
     openTargetPicker,
     showChatMenuFallback,
     updateSyncStatus,
+    setAccountNotice,
     setActiveProject: (projectId: string | null) => {
       activeProjectId = projectId;
     },
@@ -1428,6 +1470,29 @@ function ensurePanelRoot(shadow: ShadowRoot): HTMLElement {
       .gp-details-badge svg {
         width: 14px;
         height: 14px;
+      }
+
+      .gp-account-notice {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin: 0 12px 6px;
+        padding: 8px 10px;
+        border: 1px solid currentColor;
+        border-radius: 12px;
+        font-size: 12px;
+        line-height: 1.4;
+      }
+
+      .gp-account-notice button {
+        padding: 3px 10px;
+        border: 1px solid currentColor;
+        border-radius: 999px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
       }
 
       .gp-sync-header {

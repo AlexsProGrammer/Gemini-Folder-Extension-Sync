@@ -1,5 +1,5 @@
 import { ChatRef, Project, RuntimeState, StoredState, SyncMeta, SyncStatus, TabMessage } from '../shared/types';
-import { normalizeCanonicalChatUrl, withActiveAccountScope } from '../shared/account';
+import { getAccountIndex, normalizeCanonicalChatUrl, withActiveAccountScope } from '../shared/account';
 import { errorMessage, errorName, errorStack, sanitizeStorageValue, storageLocalGet, storageLocalSet, webext } from '../shared/webext';
 import {
   createDefaultFeatureSettings,
@@ -10,6 +10,7 @@ import {
   getFeatureSettings,
   getLocalUiPrefs,
   getLocalUiPrefsKey,
+  getSyncConfig,
   getSyncMetaKey,
   getSyncSettings,
   getWorkspace,
@@ -37,9 +38,13 @@ import { on } from '../shared/eventBus';
 import { findOwnHost } from './dom/shadowRoots';
 import {
   ACCOUNT_CHANGED_EVENT,
+  ACCOUNT_STATE_EVENT,
   AccountChangeDetail,
+  confirmRememberedAccount,
+  getAccountState,
   getActiveAccountHash,
   initAccountWatcher,
+  isAccountConfirmed,
   resolveActiveAccountHash
 } from './accountWatcher';
 import {
@@ -77,14 +82,17 @@ import {
   removeInstructionPill,
   setInstructionsButtonVisible
 } from './prompts/injector';
+import { declineFallbackMerge, findFallbackWorkspace, mergeFallbackWorkspace } from './fallbackWorkspace';
 import { installSidebarInspector } from './sidebarInspector';
 import { CHAT_DRAG_MIME, createProjectsPanel } from './ui/projectsPanel';
 
-const BUILD_MARKER = '2.2.5';
+const BUILD_MARKER = '2.2.6';
 const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
 const MIN_EXPANDED_SIDEBAR_WIDTH = 180;
+/** The account button normally appears within seconds; only then say it is missing. */
+const ACCOUNT_NOTICE_DELAY_MS = 5_000;
 const COLLAPSED_FOLDERS_KEY_PREFIX = 'collapsed_folders_';
 /** Survives the full page navigation that opening a new chat triggers. */
 const PENDING_NEW_CHAT_KEY = 'gp_pending_new_chat_project';
@@ -179,7 +187,12 @@ const unlockInFlight = new Map<string, Promise<boolean>>();
  * so callers do not trigger a redundant immediate pull.
  */
 async function ensureSyncUnlocked(accountHash: string): Promise<boolean> {
-  if (!accountHash || syncEngine.hasKey(accountHash)) return false;
+  if (!accountHash) return false;
+  if (!isAccountConfirmed(accountHash)) {
+    if (await getSyncConfig()) syncEngine.showAccountUnconfirmed(accountHash);
+    return false;
+  }
+  if (syncEngine.hasKey(accountHash)) return false;
   const existing = unlockInFlight.get(accountHash);
   if (existing) return existing;
 
@@ -214,6 +227,88 @@ async function ensureSyncUnlocked(accountHash: string): Promise<boolean> {
   return task;
 }
 
+let accountNoticeDue = false;
+/** The fallback workspace waiting for the user's answer. */
+let fallbackOffer: { accountHash: string; fallbackHash: string } | null = null;
+let wasConfirmed: string | null = null;
+
+/** Shows the pause of an unconfirmed account, or the offer to merge old data. */
+async function refreshAccountNotice(): Promise<void> {
+  const accountHash = getActiveAccountHash();
+  if (!panel || !accountHash) return;
+
+  if (isAccountConfirmed(accountHash)) {
+    const offer = fallbackOffer?.accountHash === accountHash ? fallbackOffer : null;
+    panel.setAccountNotice(offer && {
+      message: 'Data saved before this account was recognized was found. Add it to this account?',
+      actions: [
+        { label: 'Merge', onClick: () => void answerFallbackOffer(offer, true) },
+        { label: 'Not now', onClick: () => void answerFallbackOffer(offer, false) }
+      ]
+    });
+    return;
+  }
+
+  const state = getAccountState();
+  const configured = Boolean(await getSyncConfig().catch(() => null));
+  if (accountHash !== getActiveAccountHash() || isAccountConfirmed(accountHash)) return;
+  if (!accountNoticeDue || (state === 'remembered' && !configured)) {
+    panel?.setAccountNotice(null);
+    return;
+  }
+  panel?.setAccountNotice(
+    state === 'remembered'
+      ? {
+          message: 'Account not confirmed — sync is paused.',
+          actions: [{ label: 'Confirm account', onClick: confirmRememberedAccount }]
+        }
+      : {
+          message: 'Account not confirmed. Changes are saved in a separate local workspace and are not synced.',
+          actions: []
+        }
+  );
+}
+
+async function answerFallbackOffer(
+  offer: { accountHash: string; fallbackHash: string },
+  merge: boolean
+): Promise<void> {
+  // The account may have changed while the notice was shown.
+  if (!isAccountConfirmed(offer.accountHash)) return;
+  fallbackOffer = null;
+  try {
+    if (merge) {
+      await mergeFallbackWorkspace(offer.accountHash, offer.fallbackHash);
+      panel?.showToast('Data added to this account');
+    } else {
+      await declineFallbackMerge(offer.accountHash, offer.fallbackHash);
+    }
+  } catch (error) {
+    console.warn('[gemini-projects] fallback workspace merge failed', error);
+    panel?.showToast('Could not merge. The old data was kept.');
+  }
+  await refreshAccountNotice();
+}
+
+/** Pauses or resumes sync when the certainty about the account changes. */
+async function handleAccountState(accountHash: string): Promise<void> {
+  if (accountHash !== getActiveAccountHash()) return;
+  if (!isAccountConfirmed(accountHash)) {
+    wasConfirmed = null;
+    if (await getSyncConfig()) syncEngine.showAccountUnconfirmed(accountHash);
+  } else if (wasConfirmed !== accountHash) {
+    wasConfirmed = accountHash;
+    // A tab that paused after deriving the key only has to catch up.
+    if (!(await ensureSyncUnlocked(accountHash))) {
+      await syncEngine.pull(accountHash);
+      await syncEngine.pushIfDirty(accountHash);
+    }
+    const fallbackHash = await findFallbackWorkspace(accountHash, getAccountIndex());
+    fallbackOffer = fallbackHash ? { accountHash, fallbackHash } : null;
+  }
+  await refreshAccountNotice();
+}
+
 /** Drops the key and unlocks again with the settings as they are now. */
 async function reunlockSync(accountHash: string): Promise<void> {
   syncEngine.clearPassphrase(accountHash);
@@ -245,6 +340,17 @@ function installTabMessageListener(): void {
  * remote updates refresh the sidebar without a page reload.
  */
 function initWorkspaceSync(): void {
+  syncEngine.setAccountGate(isAccountConfirmed);
+  on(ACCOUNT_STATE_EVENT, ({ accountId }) => {
+    handleAccountState(accountId).catch((error) =>
+      console.warn('[gemini-projects] account state handling failed', error)
+    );
+  });
+  window.setTimeout(() => {
+    accountNoticeDue = true;
+    void refreshAccountNotice();
+  }, ACCOUNT_NOTICE_DELAY_MS);
+
   onWorkspaceSaved((accountHash, payload) => syncEngine.schedulePush(accountHash, payload));
 
   const resumeSync = () => {
@@ -879,9 +985,16 @@ function handleAccountChanged(detail: AccountChangeDetail): void {
   if (detail?.previousHash) {
     syncEngine.clearPassphrase(detail.previousHash);
   }
+  // Nothing of the previous account may stay visible if the load below fails.
+  state.projects = [];
+  state.chatIndex = new Map();
   state.collapsedProjectIds.clear();
+  activeProjectId = null;
   pendingNewChatProjectId = null;
+  pendingNewChatPreExistingIds = null;
   dismissedInstructionKey = null;
+  panel?.setActiveProject(null);
+  fallbackOffer = null;
   sessionStorage.removeItem(PENDING_NEW_CHAT_KEY);
   state.ui = {
     createModalOpen: false,
@@ -889,6 +1002,8 @@ function handleAccountChanged(detail: AccountChangeDetail): void {
     pendingMoveConversationId: null
   };
   lastRenderKey = '';
+  applyNativeChatVisibility();
+  renderPanelIfChanged();
   loadInitialState()
     .catch(() => undefined)
     .then(() => ensureSyncUnlocked(detail?.newHash ?? ''))
@@ -1096,6 +1211,7 @@ function ensurePanel() {
     // A new host always needs an initial render even when state is unchanged.
     lastRenderKey = '';
     refreshSyncStatusBadge();
+    void refreshAccountNotice();
   }
 
   if (!chatMenuHandle || chatMenuOverlayShadow !== overlayShadow) {
@@ -1233,7 +1349,8 @@ function syncNativeChatsFromDom(index: SidebarIndex) {
     }
   }
 
-  if (persistedUpdates.length > 0) {
+  // Gemini's own pins are mirrored again once the account is recognized.
+  if (persistedUpdates.length > 0 && getAccountState() !== 'unknown') {
     resolveActiveAccountHash()
       .then((accountHash) => upsertWorkspaceChatRefs(accountHash, persistedUpdates))
       .then((next) => {

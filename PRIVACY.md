@@ -1,6 +1,6 @@
 # Privacy Policy — Synced Projects for Gemini
 
-**Last updated:** December 22, 2026  
+**Last updated:** December 29, 2026  
 **Extension:** Synced Projects for Gemini (Chrome, Edge, Brave, Firefox, Zen)  
 **Source code:** https://github.com/AlexsProGrammer/Gemini-Folder-Extension-Sync
 
@@ -18,7 +18,9 @@ By default, all data stays exclusively on your device inside browser extension s
 
 - **Workspace data:** project and folder names, nesting structure, icons/colors, pinning state, chat titles, canonical Gemini chat links (`/app/<id>`), and missing-chat status.
 - **User-created content:** project notes, per-project system prompts, and saved prompts in the Prompt Library.
-- **Account separation:** Google account identifiers (`/u/0/`, `/u/1/`, etc.) are hashed locally using SHA-256 to isolate workspaces. Raw email addresses are never stored or transmitted.
+- **Account separation:** The extension reads the email of the signed-in account from Google's account button and hashes it with SHA-256 to keep one workspace per account. **The email is also stored locally** in browser extension storage, because the key of the local vault is derived from it. It is never transmitted.
+- **Account ID:** The hash is not anonymous. Someone who already knows your email address can compute the same hash and recognize it, for example in server logs.
+- **Local vault:** Workspaces are encrypted in storage. This prevents casual reading of the storage, but it does **not** protect against someone with access to your browser profile, because what is needed to decrypt is stored there too.
 - **Settings:** UI preferences and feature toggles (such as system prompt injection mode).
 
 You can inspect, export, import, or permanently delete all local data at any time through the extension's sync settings page or by removing the extension.
@@ -67,7 +69,7 @@ In accordance with the **Chrome Web Store User Data Policy (Limited Use)**, any 
 ## 5. GDPR / DSGVO Summary
 
 - **Data minimization & privacy by design:** No account registration with the developer is required; local-only mode sends zero network requests.
-- **Confidentiality & integrity:** Client-side AES-GCM-256 encryption and SHA-256 account hashing protect data if you enable sync.
+- **Confidentiality & integrity:** Client-side AES-GCM-256 encryption protects the content sent to your server; only the SHA-256 account hash identifies the account there.
 - **User rights (access, portability, erasure):**
   - *Access & Portability:* Export your full workspace to a file from the extension's sync settings page.
   - *Erasure:* Delete all local data from the extension's sync settings page (or uninstall the extension). If you use the self-hosted backend, delete your data directly on your server (e.g., the SQLite database file).

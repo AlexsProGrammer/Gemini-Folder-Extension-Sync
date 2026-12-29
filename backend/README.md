@@ -113,7 +113,7 @@ Generate all secrets with `openssl rand -base64 32`. Rotating or revoking a key 
 
 ## Privacy / GDPR
 
-- **No PII**: account identifiers are client-generated SHA-256 hashes. Raw emails are never sent or stored.
+- **Account IDs**: the client sends a SHA-256 hash of the account email. Raw emails are never sent or stored on the server. The hash is pseudonymous, not anonymous: someone who knows an email address can recognize its hash in logs or in `API_KEY_*_ACCOUNTS`.
 - **No plaintext**: the server never decrypts, parses, or logs payloads.
 - **Log hygiene**: `Authorization` headers and client IPs are redacted from Fastify logs; the shipped nginx config applies the same policy at the edge.
 - **Data sovereignty**: everything lives in a single SQLite file you host.

@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.5 (Extension) / 0.2.4 (Backend)
+Version: 2.2.6 (Extension) / 0.2.5 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -13,6 +13,8 @@ Version: 2.2.5 (Extension) / 0.2.4 (Backend)
 | `collapsed_folders_${accountHash}` | `string[]` | content (`src/content/index.ts`) | Per-account collapsed folder ids for the sidebar tree. |
 | `gemini_sync_settings` | `SyncSettings` | shared (`src/shared/storage.ts`) | Server URL, API key, opt-in disk passphrase flag (`rememberPassphraseOnDisk`). Legacy `gemini_sync_config` is deleted upon migration. |
 | `gemini_sync_session_passphrases` | `{ globalPassphrase, accountPassphrases }` | shared (`src/shared/storage.ts`) | Stored in `storage.session` by default (cleared on browser exit) unless `rememberPassphraseOnDisk` is enabled. |
+| `gemini_account_identity_registry` | `{ byHash: { [hash]: email }, byIndex: { [urlIndex]: email } }` | shared (`src/shared/account.ts`) | Plain-text emails. `byHash` is needed to open the local vault; `byIndex` remembers the account of `/u/<n>`. |
+| `gp_fallback_merge_declined_${accountHash}` | `string` (fallback hash) | content (`src/content/fallbackWorkspace.ts`) | The user answered "Not now" to merging that fallback workspace. |
 | `gp_pending_new_chat_project` | `string` (sessionStorage) | content (`src/content/index.ts`) | Survives the full page navigation used by "New chat in project". |
 
 ## Workspace project fields (extended)
@@ -82,6 +84,14 @@ Version: 2.2.5 (Extension) / 0.2.4 (Backend)
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
 - **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+
+## Account identity (2.2.6 / 0.2.5)
+
+- **Source:** only `a[href*="accounts.google.com/SignOutOptions"]` outside `main`, editors and message elements (`readAccountButtonEmails()`).
+- **Resolution:** `resolveAccount()` returns `{ state: 'confirmed' | 'remembered' | 'unknown', hash, email? }`. `unknown` carries `sha256("account_index_<n>")`, the fallback ID.
+- **Sync gate:** `syncEngine.setAccountGate(isAccountConfirmed)`. `remembered` passes only after `confirmRememberedAccount()`. An account confirmed once stays confirmed for that URL index until the page reloads.
+- **Fallback IDs:** no legacy migration, no prompt seeding, never synced.
+- **Event:** `gemini-workspace:account-state` `{ accountId }`, on the private bus.
 
 ## Page isolation (2.2.5 / 0.2.4)
 
