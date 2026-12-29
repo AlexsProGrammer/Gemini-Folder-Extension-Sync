@@ -322,6 +322,23 @@ function deriveAesKey(base: CryptoKey, salt: Uint8Array, rounds: number): Promis
   );
 }
 
+/** Salt and round count used to write an account's data. The salt is not secret. */
+export interface KdfParams {
+  salt: string;
+  rounds: number;
+}
+
+export interface KdfStore {
+  load(): Promise<KdfParams | null>;
+  save(params: KdfParams): Promise<void>;
+}
+
+/** Whether data is in the `GPS2` format with supported settings. */
+export function isCurrentFormat(ciphertextB64: string): boolean {
+  const header = readHeader(base64ToBytes(ciphertextB64.slice(0, 48)));
+  return header !== null && isSupportedRounds(header.rounds);
+}
+
 /**
  * One passphrase for one account's server data. It keeps the passphrase only
  * as a non-extractable key and derives an AES key per salt and round count,
@@ -330,11 +347,27 @@ function deriveAesKey(base: CryptoKey, salt: Uint8Array, rounds: number): Promis
 export class SyncKey {
   private derived = new Map<string, Promise<CryptoKey>>();
   private ready = new Set<string>();
+  /** What this key writes with; taken from the data once it has been read. */
+  private params: KdfParams | null = null;
 
-  private constructor(private base: CryptoKey, private accountHash?: string) {}
+  private constructor(
+    private base: CryptoKey,
+    private accountHash?: string,
+    private store?: KdfStore
+  ) {}
 
-  static async create(passphrase: string, accountHash?: string): Promise<SyncKey> {
-    return new SyncKey(await importPassphrase(passphrase), accountHash);
+  static async create(passphrase: string, accountHash?: string, store?: KdfStore): Promise<SyncKey> {
+    return new SyncKey(await importPassphrase(passphrase), accountHash, store);
+  }
+
+  /** The settings of the last read or write. */
+  get kdfParams(): KdfParams | null {
+    return this.params;
+  }
+
+  private async remember(params: KdfParams): Promise<void> {
+    this.params = params;
+    await this.store?.save(params);
   }
 
   private cached(id: string, salt: Uint8Array, rounds: number): Promise<CryptoKey> {
@@ -357,9 +390,12 @@ export class SyncKey {
     return this.cached(`${bytesToBase64(salt)}:${rounds}`, salt, rounds);
   }
 
-  /** False while reading this data still needs a key derivation. */
+  /** False while reading this data, or writing, still needs a key derivation. */
   isReady(ciphertextB64?: string): boolean {
-    const header = ciphertextB64 ? readHeader(base64ToBytes(ciphertextB64.slice(0, 48))) : null;
+    if (!ciphertextB64) {
+      return this.params !== null && this.ready.has(`${this.params.salt}:${this.params.rounds}`);
+    }
+    const header = readHeader(base64ToBytes(ciphertextB64.slice(0, 48)));
     return this.ready.has(header ? `${bytesToBase64(header.salt)}:${header.rounds}` : 'legacy');
   }
 
@@ -375,7 +411,10 @@ export class SyncKey {
     let failure: unknown = new UnsupportedEncryptionError();
     if (isSupportedRounds(header.rounds)) {
       try {
-        return await decrypt(await this.forHeader(header), bytes.slice(HEADER_BYTES));
+        const plain = await decrypt(await this.forHeader(header), bytes.slice(HEADER_BYTES));
+        // Other devices write with the salt of the data they downloaded.
+        await this.remember({ salt: bytesToBase64(header.salt), rounds: header.rounds });
+        return plain;
       } catch (error) {
         failure = error;
       }
@@ -408,9 +447,16 @@ export class SyncKey {
     }
   }
 
-  /** Writes the old format, which every extension version can read. */
+  /** Writes the `GPS2` format with the account's salt, creating one if there is none. */
   async encrypt(payload: WorkspacePayload): Promise<{ ciphertext: string; iv: string }> {
-    return encryptWorkspace(payload, await this.legacy());
+    const known = (await this.store?.load()) ?? this.params;
+    const params: KdfParams = {
+      salt: known?.salt ?? randomBase64(KDF_SALT_BYTES),
+      rounds: Math.min(MAX_KDF_ROUNDS, Math.max(known?.rounds ?? 0, DEFAULT_KDF_ROUNDS))
+    };
+    await this.remember(params);
+    const header = { salt: base64ToBytes(params.salt), rounds: params.rounds };
+    return encryptWorkspace(payload, await this.forHeader(header), buildHeader(header.salt, header.rounds));
   }
 
   /** Decrypts `GPS2` data that is not a workspace, e.g. a backup file. */

@@ -260,6 +260,11 @@ export interface SyncPushMessage {
   serverUrl: string;
   apiKey: string;
   data: EncryptedSyncEnvelope;
+  /**
+   * Leave `sync_meta` and the push history untouched. Open tabs then treat the
+   * upload like one from another device (used to change the passphrase).
+   */
+  keepMeta?: boolean;
 }
 
 export interface SyncEnqueuePushMessage {

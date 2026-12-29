@@ -409,7 +409,7 @@ async function handleSyncMetaUpdate(message: SyncMetaUpdateMessage): Promise<Syn
 }
 
 async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResponse> {
-  const { accountId, serverUrl, apiKey, data } = message;
+  const { accountId, serverUrl, apiKey, data, keepMeta } = message;
   const target = validateSyncEndpoint(serverUrl, accountId);
   if (!target) {
     return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
@@ -436,7 +436,7 @@ async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResp
         const parsed = SyncConfirmationSchema.safeParse(body);
         const pushedVersion = parsed.success ? parsed.data.version : data.version;
         const etag = response.headers?.get('ETag') ?? undefined;
-        if (generation === wipeGeneration) await persistPushSyncMeta(accountId, pushedVersion, etag);
+        if (!keepMeta && generation === wipeGeneration) await persistPushSyncMeta(accountId, pushedVersion, etag);
         return {
           success: true,
           data: { version: pushedVersion },
@@ -476,7 +476,7 @@ function handleSyncMessage(message: SyncPullMessage | SyncPushMessage): Promise<
   if (message.action === 'SYNC_PULL') {
     return handleSyncPull(message.accountId, message.serverUrl, message.apiKey, message.ifNoneMatch);
   }
-  return handleSerializedDirectPush(message);
+  return message.keepMeta ? handleSyncPush(message) : handleSerializedDirectPush(message);
 }
 
 interface PendingPushEntry {

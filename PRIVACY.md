@@ -22,6 +22,7 @@ By default, all data stays exclusively on your device inside browser extension s
 - **Account ID:** The hash is not anonymous. Someone who already knows your email address can compute the same hash and recognize it, for example in server logs.
 - **Local vault:** Workspaces are encrypted in storage. This prevents casual reading of the storage, but it does **not** protect against someone with access to your browser profile, because what is needed to decrypt is stored there too.
 - **Settings:** UI preferences and feature toggles (such as system prompt injection mode).
+- **Key settings:** The salt and iteration count of your synced data are stored locally. They are not secret.
 - **Sync history:** To merge changes, the extension keeps the IDs and modification times of the last synced items, your tag names and colors, and up to three encrypted copies of the workspace from before conflict decisions. Deleted items leave their ID and deletion time in the synced workspace for 90 days.
 
 You can inspect, export, import, or permanently delete all local data at any time through the extension's sync settings page or by removing the extension. Backup files can be **encrypted** with a passphrase (PBKDF2-SHA256, 600,000 iterations, AES-GCM-256) or **readable**. A readable file contains all notes, prompts and chat titles as plain text.
@@ -34,7 +35,7 @@ Multi-device sync is **disabled by default**. It only activates if you explicitl
 
 When sync is enabled:
 
-- **Zero-knowledge encryption:** Workspace data is gzip-compressed and encrypted in your browser using **AES-GCM-256** with a key derived from your passphrase via **PBKDF2 (SHA-256, 310,000 iterations)**.
+- **Zero-knowledge encryption:** Workspace data is gzip-compressed and encrypted in your browser using **AES-GCM-256** with a key derived from your passphrase via **PBKDF2 (SHA-256, 600,000 iterations, random salt)**.
 - **Encrypted payload only:** Only opaque Base64 ciphertext and initialization vectors (IVs) are sent to the server you configured. The backend cannot read your data.
 - **Passphrase handling:** Your passphrase never leaves your browser. By default it is stored only in `storage.session` (cleared when the browser closes). Persistent disk storage is strictly opt-in.
 - **API key & server:** Your API key is sent only as a Bearer token to the server URL you configured to authenticate requests. Each key can be restricted to specific SHA-256 account hashes.

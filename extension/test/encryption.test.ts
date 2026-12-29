@@ -14,7 +14,7 @@ import {
   SyncKey
 } from '../src/shared/crypto';
 import { createBackup, importData } from '../src/shared/backup';
-import { getWorkspace } from '../src/shared/storage';
+import { getWorkspace, syncKdfStore } from '../src/shared/storage';
 import { createEmptyWorkspace } from '../src/shared/storage';
 import type { WorkspacePayload } from '../src/shared/types';
 
@@ -32,6 +32,8 @@ async function newFormat(passphrase: string) {
 
 const rounds = (ciphertext: string) =>
   new DataView(Uint8Array.from(atob(ciphertext), (c) => c.charCodeAt(0)).buffer).getUint32(4);
+
+const salt = (ciphertext: string) => atob(ciphertext).slice(8, 24);
 
 function withRounds(ciphertext: string, value: number): string {
   const bytes = Uint8Array.from(atob(ciphertext), (c) => c.charCodeAt(0));
@@ -62,9 +64,21 @@ describe('formats', () => {
     expect(key.isReady(sealed.ciphertext)).toBe(true);
   });
 
-  it('still writes the old format for server data', async () => {
-    const sealed = await (await SyncKey.create('secret', ACCOUNT)).encrypt(workspace());
-    expect(atob(sealed.ciphertext).slice(0, 4)).not.toBe('GPS2');
+  it('writes server data in the new format with one salt per account', async () => {
+    const first = await (await SyncKey.create('secret', ACCOUNT, syncKdfStore(ACCOUNT))).encrypt(workspace());
+    const second = await (await SyncKey.create('secret', ACCOUNT, syncKdfStore(ACCOUNT))).encrypt(workspace());
+    expect(rounds(first.ciphertext)).toBe(DEFAULT_KDF_ROUNDS);
+    expect(salt(second.ciphertext)).toBe(salt(first.ciphertext));
+  });
+
+  it('takes the salt of downloaded data over its own', async () => {
+    const one = await SyncKey.create('secret', ACCOUNT, syncKdfStore(ACCOUNT));
+    await one.encrypt(workspace());
+    const remote = await newFormat('secret');
+
+    await one.decrypt(remote.ciphertext, remote.iv);
+
+    expect(salt((await one.encrypt(workspace())).ciphertext)).toBe(salt(remote.ciphertext));
   });
 
   it('reports a wrong passphrase', async () => {

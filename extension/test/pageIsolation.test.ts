@@ -363,5 +363,19 @@ describe('new passphrases', () => {
     });
     field('gp-save').click();
     await vi.waitFor(() => expect(field('gp-save-result').textContent).toContain('Saved'));
+
+    const change = (current: string) => {
+      field('gp-old-passphrase').value = current;
+      field('gp-new-passphrase').value = PASSPHRASE;
+      field('gp-repeat-passphrase').value = PASSPHRASE;
+      field('gp-change').click();
+    };
+    change('wrong');
+    await vi.waitFor(() => expect(field('gp-change-result').textContent).toContain('wrong'));
+    expect((await getSyncSettings()).globalPassphrase).toBe('short');
+
+    change('short');
+    await vi.waitFor(() => expect(field('gp-change-result').textContent).toContain('Passphrase changed'));
+    expect((await getSyncSettings()).globalPassphrase).toBe(PASSPHRASE);
   });
 });

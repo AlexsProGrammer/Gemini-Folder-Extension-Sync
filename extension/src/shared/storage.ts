@@ -18,6 +18,7 @@ import {
   UiPrefs,
   WorkspacePayload
 } from './types';
+import type { KdfParams, KdfStore } from './crypto';
 import {
   errorName,
   isWipedSinceLoad,
@@ -668,6 +669,30 @@ export async function saveSyncConfig(config: SyncConfig): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ *
+ * Key derivation settings of the server data (`sync_kdf_*`)
+ * ------------------------------------------------------------------ */
+
+export async function getSyncKdf(accountHash: string): Promise<KdfParams | null> {
+  const key = `sync_kdf_${accountHash}`;
+  const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+  if (!raw || typeof raw !== 'object') return null;
+  const { salt, rounds } = sanitizeStorageValue(raw) as Partial<KdfParams>;
+  return typeof salt === 'string' && typeof rounds === 'number' ? { salt, rounds } : null;
+}
+
+export async function saveSyncKdf(accountHash: string, params: KdfParams): Promise<void> {
+  if (await isWipedSinceLoad()) return;
+  await storageLocalSet({ [`sync_kdf_${accountHash}`]: params });
+}
+
+export function syncKdfStore(accountHash: string): KdfStore {
+  return {
+    load: () => getSyncKdf(accountHash),
+    save: (params) => saveSyncKdf(accountHash, params)
+  };
+}
+
+/* ------------------------------------------------------------------ *
  * Sync settings (server connection + per-account passphrase map)
  * ------------------------------------------------------------------ */
 
@@ -787,15 +812,20 @@ export async function getSyncSettings(): Promise<SyncSettings> {
   };
 }
 
-/** Nothing known about the old server applies to a new one: upload every account again. */
-async function resetSyncStateForNewServer(): Promise<void> {
+/** Every account this browser holds data or sync state for. */
+export async function listKnownAccounts(): Promise<string[]> {
   const all = await storageLocalGet<Record<string, unknown>>(null);
   const accounts = new Set<string>();
   Object.keys(all).forEach((key) => {
     const match = /^(?:workspace|sync_meta)_([0-9a-f]{64})$/.exec(key);
     if (match) accounts.add(match[1]);
   });
-  for (const accountHash of accounts) {
+  return [...accounts];
+}
+
+/** Nothing known about the old server applies to a new one: upload every account again. */
+async function resetSyncStateForNewServer(): Promise<void> {
+  for (const accountHash of await listKnownAccounts()) {
     await requestCancelPendingPush(accountHash);
     // The new server has never seen any of it.
     await removeSyncBase(accountHash);

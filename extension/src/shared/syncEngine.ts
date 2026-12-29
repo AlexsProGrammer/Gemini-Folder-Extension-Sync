@@ -1,9 +1,10 @@
-import { PayloadTooLargeError, SyncKey } from './crypto';
+import { isCurrentFormat, PayloadTooLargeError, SyncKey } from './crypto';
 import {
   debugLog,
   debugWarn,
   getSyncBase,
   getSyncConfig,
+  getSyncKdf,
   getSyncMeta,
   getWorkspace,
   getWorkspaceInLock,
@@ -13,6 +14,7 @@ import {
   removeSyncBase,
   saveSafetyCopyInLock,
   saveSyncBase,
+  syncKdfStore,
   updateSyncMeta,
   withWorkspaceLock
 } from './storage';
@@ -259,7 +261,7 @@ export class SyncEngine {
   async setPassphrase(accountId: string, passphrase: string): Promise<boolean> {
     if (this.stopped) return false;
     try {
-      const key = await SyncKey.create(passphrase, accountId);
+      const key = await SyncKey.create(passphrase, accountId, syncKdfStore(accountId));
       this.keys.set(accountId, key);
       this.clearCircuitBreaker(accountId);
       return true;
@@ -888,7 +890,10 @@ export class SyncEngine {
         getSyncMeta(accountHash),
         hasWorkspace(accountHash)
       ]);
-      const ifNoneMatch = localExists && preMeta.etag ? preMeta.etag : undefined;
+      // Without stored key settings the server may still hold the old format,
+      // which only a full download can tell.
+      const ifNoneMatch =
+        localExists && preMeta.etag && (await getSyncKdf(accountHash)) ? preMeta.etag : undefined;
       const response = await requestRemotePull(config, accountHash, ifNoneMatch);
       debugLog('runPull: response received:', summarizeResponse(response));
 
@@ -968,7 +973,8 @@ export class SyncEngine {
 
       this.pausedAccounts.delete(accountHash);
 
-      const outcome = await withWorkspaceLock(accountHash, async () => {
+      const { ciphertext } = response.data;
+      const reconcile = async () => {
         const [localState, meta] = await Promise.all([
           getWorkspaceInLock(accountHash),
           getSyncMeta(accountHash)
@@ -1052,6 +1058,23 @@ export class SyncEngine {
           });
         }
         return { kind: 'in_sync' as const };
+      };
+
+      const outcome = await withWorkspaceLock(accountHash, async () => {
+        const result = await reconcile();
+        const upToDate = result.kind === 'in_sync' || result.kind === 'adopted';
+        if (!upToDate || isCurrentFormat(ciphertext)) return result;
+        // Old format on the server: a new version uploads it in the current one,
+        // also when nothing was edited.
+        const local = await getWorkspaceInLock(accountHash);
+        const next: WorkspacePayload = { ...local, version: local.version + 1, updatedAt: Date.now() };
+        await putWorkspace(accountHash, next);
+        await updateSyncMeta(accountHash, {
+          op: 'reset',
+          lastSyncedVersion: remoteState.version,
+          localVersion: next.version
+        });
+        return { kind: 'convert' as const };
       });
 
       if (outcome.kind === 'conflict') {
@@ -1059,13 +1082,19 @@ export class SyncEngine {
         await this.handleConflict(accountHash, outcome.localState, remoteState);
         return;
       }
-      if (outcome.kind !== 'push_local') {
+      if (outcome.kind === 'in_sync' || outcome.kind === 'adopted') {
         this.confirmedVersions.set(accountHash, remoteState.version);
         await saveSyncBase(accountHash, remoteState);
       }
       if (outcome.kind === 'adopted') {
         emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
         this.setStatus(accountHash, 'synced');
+        return;
+      }
+      if (outcome.kind === 'convert') {
+        await saveSyncBase(accountHash, remoteState);
+        emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
+        this.schedulePush(accountHash);
         return;
       }
       if (outcome.kind === 'push_local') {

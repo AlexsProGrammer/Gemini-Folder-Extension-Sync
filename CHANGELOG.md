@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.9 (Extension) / 0.2.8 (Backend) — Stronger Encryption
+
+- **Before updating: every device needs 2.2.8 or newer.** Older versions cannot read the new format and report a wrong passphrase.
+- **Stronger key for server data:** PBKDF2 with 600,000 rounds (was 310,000) and a random salt per account. Your data is converted automatically the first time a device syncs; you enter nothing new.
+- **Change passphrase** on the sync settings page. The server data is encrypted again; other devices then ask for the new passphrase. If an upload fails, the old one stays.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.8 (Extension) / 0.2.7 (Backend) — Encrypted Backups and New Encryption Format (Read Only)
 
 - **Install this version on every device before the next one.** It can read the stronger encryption format that the next version writes. Older versions would report a wrong passphrase.

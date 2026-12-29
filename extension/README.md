@@ -35,7 +35,7 @@ Every project now has a **Workspace drawer** (open it via the instructions icon 
 
 Optional, self-hosted, zero-knowledge sync of your entire workspace across devices and browsers:
 
-- **How it works** — the workspace (projects, subfolders, notes, system prompts, prompt library) is encrypted in the browser with AES-GCM-256 using a key derived from your passphrase (PBKDF2, 310,000 iterations, SHA-256). Only opaque ciphertext and IV are sent to the server — the backend can never read your data, and your passphrase is never transmitted or stored.
+- **How it works** — the workspace (projects, subfolders, notes, system prompts, prompt library) is encrypted in the browser with AES-GCM-256 using a key derived from your passphrase (PBKDF2, 600,000 iterations, SHA-256, random salt per account). Only opaque ciphertext and IV are sent to the server — the backend can never read your data, and your passphrase is never transmitted or stored.
 - **Multi-account isolation** — each Google account (`/u/0/`, `/u/1/`, …) gets its own workspace, identified only by a locally computed SHA-256 hash. Raw email addresses never leave the browser.
 - **Local-first** — every change saves locally immediately; pushes are debounced (750 ms) in the background. Pulls happen automatically on window focus and on network reconnect. When the server is unreachable, the sidebar keeps rendering the locally saved folders/projects (the sync badge reports "offline/error" but your data stays). An empty or reset server state never wipes a populated local workspace — local data is kept and the server is re-seeded from it instead.
 - **Conflict resolution** — when two devices change the same workspace, a modal offers *Use Newest*, *Merge Both*, *Keep This Device*, or *Keep Other Device*. A 10-second countdown auto-resolves with "Use Newest" and pauses while you hover.
@@ -118,6 +118,10 @@ For local testing, build first and load the folder containing the generated `man
 The Prompt Library uses the color roles, typography scale, and form structure from the [MCP Apps for Claude UI kit](https://www.figma.com/community/file/1597641111449594397/mcp-apps-for-claude): 14px body text, 40px inputs, 36px buttons, and 16px textarea padding. Forms use the Primary surface with separate container, control, and secondary-button border strengths. Fonts use system fallbacks when Google Sans Flex or JetBrains Mono is unavailable; no font files are bundled. Peer headings in the library, prompt editors, and project dialogs share the same 24px sans-serif type with weight 600. The unified sans headings and 28px panel, 16px row, and 12px control corners are project adaptations rather than the kit's default desktop component specifications.
 
 ## Current Version
+
+### v2.2.9 — Stronger Encryption
+
+PBKDF2 with 600,000 rounds and a random salt, and **Change passphrase**. Every device needs v2.2.8 or newer. See [CHANGELOG.md](../CHANGELOG.md).
 
 ### v2.2.8 — Encrypted Backups
 

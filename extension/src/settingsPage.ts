@@ -5,12 +5,14 @@
 import { getRawIdentifierForHash } from './shared/account';
 import { exportAllData, importData, triggerImport, type ImportResult } from './shared/backup';
 import { generatePassphrase, MIN_NEW_PASSPHRASE_LENGTH, SyncKey } from './shared/crypto';
+import { changePassphrase } from './shared/passphraseChange';
 import { requestOriginPermissionSync } from './shared/permissionRequest';
 import { checkServerUrl, hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
 import {
   clearSessionPassphrases,
   findSafetyCopy,
   getSyncSettings,
+  listKnownAccounts,
   saveSyncSettings,
   undoLastConflictDecision
 } from './shared/storage';
@@ -81,6 +83,11 @@ export async function initSettingsPage(): Promise<void> {
   const exportRepeat = element<HTMLInputElement>('gp-export-repeat');
   const importPassphrase = element<HTMLInputElement>('gp-import-passphrase');
   const decryptButton = element<HTMLButtonElement>('gp-import-decrypt');
+  const oldPassphrase = element<HTMLInputElement>('gp-old-passphrase');
+  const newPassphrase = element<HTMLInputElement>('gp-new-passphrase');
+  const repeatPassphrase = element<HTMLInputElement>('gp-repeat-passphrase');
+  const changeButton = element<HTMLButtonElement>('gp-change');
+  const changeResult = element('gp-change-result');
   const globalToggle = element<HTMLInputElement>('gp-global-passphrase');
   const rememberToggle = element<HTMLInputElement>('gp-remember-passphrase');
   const urlNotice = element('gp-url-notice');
@@ -229,7 +236,7 @@ export async function initSettingsPage(): Promise<void> {
         show(saveResult, 'Unlocking…');
         const key = await SyncKey.create(passphrase, accountId);
         if (!(await key.verifies(probe.data.ciphertext, probe.data.iv))) {
-          show(saveResult, 'Wrong encryption passphrase for existing server data. Enter the passphrase used on your other device.', 'error');
+          show(saveResult, 'Wrong encryption passphrase for existing server data. Enter the passphrase used on your other device. To set a different one, use "Change passphrase".', 'error');
           return;
         }
         existing = true;
@@ -248,17 +255,90 @@ export async function initSettingsPage(): Promise<void> {
     show(
       saveResult,
       'Saved. Open Gemini tabs sync with these settings now.' +
-        (short ? ` Your passphrase is shorter than ${MIN_NEW_PASSPHRASE_LENGTH} characters; a longer one is much harder to guess.` : ''),
+        (short ? ` Your passphrase is shorter than ${MIN_NEW_PASSPHRASE_LENGTH} characters; consider changing it under "Change passphrase".` : ''),
       'ok'
     );
   }
 
   /** Puts a new passphrase into the field and shows it, so it can be copied. */
+  function offerPassphrase(input: HTMLInputElement, result: HTMLElement): string {
+    const passphrase = generatePassphrase();
+    input.value = passphrase;
+    input.type = 'text';
+    show(result, 'Store this passphrase somewhere safe before saving. It cannot be recovered.');
+    return passphrase;
+  }
+
   generateButton.addEventListener('click', () => {
-    passphraseInput.value = generatePassphrase();
-    passphraseInput.type = 'text';
+    offerPassphrase(passphraseInput, saveResult);
     element('gp-toggle-passphrase').textContent = 'Hide';
-    show(saveResult, 'Store this passphrase somewhere safe before saving. It cannot be recovered.');
+  });
+
+  element('gp-generate-new').addEventListener('click', () => {
+    repeatPassphrase.value = offerPassphrase(newPassphrase, changeResult);
+  });
+
+  async function change(oldValue: string, newValue: string): Promise<void> {
+    const settings = await getSyncSettings();
+    const useGlobal = settings.useGlobalPassphrase;
+    if (!settings.serverUrl || !settings.apiKey || (!useGlobal && !accountId)) {
+      return show(changeResult, 'Save your settings first, then change the passphrase.', 'error');
+    }
+    const stored = useGlobal ? settings.globalPassphrase : settings.accountPassphrases[accountId];
+    if (stored && stored !== oldValue) return show(changeResult, 'The current passphrase is wrong.', 'error');
+    // One passphrase for all accounts: every account of this browser is converted.
+    const accounts = useGlobal
+      ? [...new Set([...(await listKnownAccounts()), ...(accountId ? [accountId] : [])])]
+      : [accountId];
+
+    const changed = await changePassphrase(
+      { serverUrl: settings.serverUrl, apiKey: settings.apiKey },
+      accounts,
+      accountId || undefined,
+      oldValue,
+      newValue,
+      !stored
+    );
+
+    await saveSyncSettings({
+      ...settings,
+      ...(useGlobal
+        ? { globalPassphrase: newValue }
+        : { accountPassphrases: { ...settings.accountPassphrases, [accountId]: newValue } })
+    });
+    for (const input of [oldPassphrase, newPassphrase, repeatPassphrase]) input.value = '';
+    fillPassphrase(await getSyncSettings());
+    show(
+      changeResult,
+      `Passphrase changed (${changed} account${changed === 1 ? '' : 's'} encrypted again). Enter the new one on your other devices.`,
+      'ok'
+    );
+  }
+
+  changeButton.addEventListener('click', () => {
+    const oldValue = oldPassphrase.value;
+    const newValue = newPassphrase.value;
+    const url = serverUrlInput.value.trim().replace(/\/+$/, '');
+    if (!checkServerUrl(url).ok) return show(changeResult, 'Save your server settings first.', 'error');
+    if (!accountId && !globalToggle.checked) {
+      return show(changeResult, 'Open this page from Gemini to change the passphrase of one account.', 'error');
+    }
+    if (!oldValue) return show(changeResult, 'Enter the current passphrase.', 'error');
+    if (newValue.length < MIN_NEW_PASSPHRASE_LENGTH) {
+      return show(changeResult, `The new passphrase needs at least ${MIN_NEW_PASSPHRASE_LENGTH} characters.`, 'error');
+    }
+    if (newValue !== repeatPassphrase.value) return show(changeResult, 'The two new passphrases differ.', 'error');
+    if (newValue === oldValue) return show(changeResult, 'The new passphrase equals the current one.', 'error');
+
+    const permission = requestPermission(url, (message) => show(changeResult, message, 'error'));
+    changeButton.disabled = true;
+    show(changeResult, 'Unlocking…');
+    void permission
+      .then((granted) => (granted ? change(oldValue, newValue) : undefined))
+      .catch((error) => show(changeResult, `Passphrase not changed: ${errorMessage(error)}`, 'error'))
+      .finally(() => {
+        changeButton.disabled = false;
+      });
   });
 
   saveButton.addEventListener('click', () => {

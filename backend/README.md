@@ -105,7 +105,7 @@ Generate all secrets with `openssl rand -base64 32`. Rotating or revoking a key 
 
 ## How It Works
 
-- The extension compresses and encrypts the entire workspace (projects, subfolders, system prompts, notes, prompt library) locally with **AES-GCM-256**, using a key derived from your passphrase via **PBKDF2 (310,000 iterations, SHA-256)**.
+- The extension compresses and encrypts the entire workspace (projects, subfolders, system prompts, notes, prompt library) locally with **AES-GCM-256**, using a key derived from your passphrase via **PBKDF2 (600,000 iterations, SHA-256, random salt stored inside the ciphertext)**.
 - Only `{ ciphertext, iv, version, updatedAt, baseVersion? }` ever leaves your browser.
 - The backend stores these blobs in **SQLite (WAL mode, `synchronous = NORMAL`)** and enforces **optimistic concurrency** inside `IMMEDIATE` transactions: pushes with a stale `version` or mismatched `baseVersion` are rejected with `409 Conflict` plus the server's current state, letting the client resolve conflicts (newest / merge / keep local / keep remote).
 - Conditional `GET` via `ETag` / `If-None-Match` returns `304 Not Modified` when the remote blob has not changed.

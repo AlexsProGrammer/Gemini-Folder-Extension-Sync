@@ -5,7 +5,8 @@ vi.mock('../src/shared/account', async (original) => ({
   getRawIdentifierForHash: async () => 'someone@example.com'
 }));
 
-import { decryptWorkspace, deriveWorkspaceKey, encryptWorkspace } from '../src/shared/crypto';
+import { deriveWorkspaceKey, encryptWorkspace, isCurrentFormat, SyncKey } from '../src/shared/crypto';
+import { changePassphrase } from '../src/shared/passphraseChange';
 import { SyncEngine } from '../src/shared/syncEngine';
 import { trackChanges } from '../src/shared/merge';
 import {
@@ -193,9 +194,9 @@ describe('server holds older data', () => {
     const server = rows.get(account)!;
     const workspace = await getWorkspace(account);
     const changed = (content: string) => workspace.prompts.map((prompt) => ({ ...prompt, content, updatedAt: Date.now() }));
-    const key = await deriveWorkspaceKey('secret', account);
+    const key = await SyncKey.create('secret', account);
     const theirs = { ...workspace, version: server.version + 1, prompts: changed('theirs') };
-    const remote = { ...server, ...(await encryptWorkspace(theirs, key)), version: theirs.version, updatedAt: theirs.updatedAt };
+    const remote = { ...server, ...(await key.encrypt(theirs)), version: theirs.version, updatedAt: theirs.updatedAt };
     rows.set(account, remote);
     await saveWorkspace(account, { ...workspace, prompts: changed('mine') });
 
@@ -307,16 +308,16 @@ describe('host permission', () => {
 
 /** A second device: changes what the server holds and uploads it. */
 async function otherDevice(change: (workspace: WorkspacePayload) => void): Promise<void> {
-  const key = await deriveWorkspaceKey('secret', account);
+  const key = await SyncKey.create('secret', account);
   const row = rows.get(account)!;
-  const workspace = await decryptWorkspace(row.ciphertext, row.iv, key);
+  const workspace = await key.decrypt(row.ciphertext, row.iv);
   const before = structuredClone(workspace);
   change(workspace);
   trackChanges(before, workspace);
   workspace.version += 1;
   workspace.updatedAt = Date.now();
   rows.set(account, {
-    ...(await encryptWorkspace(workspace, key)),
+    ...(await key.encrypt(workspace)),
     version: workspace.version,
     updatedAt: workspace.updatedAt,
     baseVersion: row.version
@@ -325,7 +326,7 @@ async function otherDevice(change: (workspace: WorkspacePayload) => void): Promi
 
 async function serverWorkspace(): Promise<WorkspacePayload> {
   const row = rows.get(account)!;
-  return decryptWorkspace(row.ciphertext, row.iv, await deriveWorkspaceKey('secret', account));
+  return (await SyncKey.create('secret', account)).decrypt(row.ciphertext, row.iv);
 }
 
 const names = (workspace: WorkspacePayload) =>
@@ -417,4 +418,77 @@ describe('two devices', () => {
       expect((await serverWorkspace()).projects[b].notes).toBe('typed while the dialog was open');
     });
   }
+});
+
+describe('encryption format and passphrase', () => {
+  const config = { serverUrl: SERVER, apiKey: 'k' };
+  const NEXT = 'next-passphrase';
+  const opens = async (passphrase: string, id: string) => {
+    const row = rows.get(id)!;
+    return (await SyncKey.create(passphrase, id)).verifies(row.ciphertext, row.iv);
+  };
+
+  it('converts old server data without an edit, once', async () => {
+    await synced();
+    const workspace = await getWorkspace(account);
+    const server = rows.get(account)!;
+    rows.set(account, {
+      ...server,
+      ...(await encryptWorkspace(workspace, await deriveWorkspaceKey('secret', account)))
+    });
+    // What an updated extension finds: no key settings yet.
+    await chrome.storage.local.remove(`sync_kdf_${account}`);
+
+    await syncNow();
+    await engine.pushNow(account);
+
+    expect(posts).toBe(1);
+    expect(isCurrentFormat(rows.get(account)!.ciphertext)).toBe(true);
+    expect(engine.getSyncStatus(account)).toBe('synced');
+    await syncNow();
+    expect(posts).toBe(1);
+  });
+
+  it('changes the passphrase without touching the sync metadata', async () => {
+    await synced();
+    const meta = await getSyncMeta(account);
+
+    expect(await changePassphrase(config, [account], account, 'secret', NEXT)).toBe(1);
+
+    expect(await opens(NEXT, account)).toBe(true);
+    expect(await opens('secret', account)).toBe(false);
+    expect(await getSyncMeta(account)).toEqual(meta);
+
+    // A tab that still holds the old passphrase reports it.
+    await engine.pull(account, { force: true });
+    expect(engine.getSyncStatus(account)).toBe('error');
+    const next = new SyncEngine();
+    await next.setPassphrase(account, NEXT);
+    await next.pull(account, { force: true });
+    expect(next.getSyncStatus(account)).toBe('synced');
+  });
+
+  it('rejects a wrong current passphrase', async () => {
+    await synced();
+    const server = rows.get(account);
+
+    await expect(changePassphrase(config, [account], account, 'wrong', NEXT)).rejects.toThrow('current passphrase');
+
+    expect(rows.get(account)).toBe(server);
+  });
+
+  it('keeps the old passphrase everywhere when an upload fails', async () => {
+    await synced();
+    const other = 'f'.repeat(64);
+    rows.set(other, { ...rows.get(account)!, ...(await (await SyncKey.create('secret', other)).encrypt(await getWorkspace(account))) });
+    // The second upload fails.
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+      init.method === 'POST' && url.endsWith(other) ? new Response(null, { status: 500 }) : fakeFetch(url, init)
+    );
+
+    await expect(changePassphrase(config, [account, other], account, 'secret', NEXT)).rejects.toThrow();
+
+    expect(await opens('secret', account)).toBe(true);
+    expect(await opens('secret', other)).toBe(true);
+  }, 20_000);
 });

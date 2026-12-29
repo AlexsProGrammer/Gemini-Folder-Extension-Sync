@@ -143,6 +143,29 @@
       </section>
 
       <section>
+        <h2>Change passphrase</h2>
+        <p class="hint">
+          Encrypts the data on your server again. Your other devices then report a wrong passphrase and
+          ask for the new one. With one passphrase for all accounts, every account used in this browser is
+          converted.
+        </p>
+        <label class="field">Current passphrase
+          <input id="gp-old-passphrase" type="password" autocomplete="off" />
+        </label>
+        <label class="field">New passphrase
+          <input id="gp-new-passphrase" type="password" autocomplete="new-password" />
+        </label>
+        <label class="field">Repeat the new passphrase
+          <input id="gp-repeat-passphrase" type="password" autocomplete="new-password" />
+        </label>
+        <div class="row">
+          <button id="gp-generate-new" type="button">Generate passphrase</button>
+          <button id="gp-change" type="button">Change passphrase</button>
+        </div>
+        <p id="gp-change-result" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
         <h2>Backup and restore</h2>
         <label class="check">
           <input id="gp-export-encrypted" type="radio" name="gp-export-mode" checked />

@@ -203,9 +203,11 @@ export async function requestRemotePull(
 export async function requestRemotePush(
   config: SyncConfig,
   accountId: string,
-  payload: EncryptedSyncEnvelope
+  payload: EncryptedSyncEnvelope,
+  options: { keepMeta?: boolean } = {}
 ): Promise<SyncApiResponse<{ version: number }>> {
   const message: SyncPushMessage = {
+    ...options,
     action: 'SYNC_PUSH',
     accountId,
     serverUrl: config.serverUrl,

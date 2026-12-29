@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.8 (Extension) / 0.2.7 (Backend)
+Version: 2.2.9 (Extension) / 0.2.8 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -14,6 +14,7 @@ Version: 2.2.8 (Extension) / 0.2.7 (Backend)
 | `gp_wiped_at` | `number` | settings page | Set by "Delete all local data"; the only key that survives it. |
 | `gp_ui_prefs_${accountHash}` | `{ projectsCollapsed, foldersCollapsed }` | shared (`src/shared/storage.ts`) | Device-local sidebar UI preferences (kept off the remote sync push path). |
 | `collapsed_folders_${accountHash}` | `string[]` | content (`src/content/index.ts`) | Per-account collapsed folder ids for the sidebar tree. |
+| `sync_kdf_${accountHash}` | `{ salt, rounds }` (salt Base64, not secret) | shared (`src/shared/storage.ts`), written by `SyncKey` | Settings the account's server data is written with; replaced by those of downloaded data. While missing, pulls send no `If-None-Match`. |
 | `gemini_sync_settings` | `SyncSettings` | shared (`src/shared/storage.ts`) | Server URL, API key, opt-in disk passphrase flag (`rememberPassphraseOnDisk`). Legacy `gemini_sync_config` is deleted upon migration. |
 | `gemini_sync_session_passphrases` | `{ globalPassphrase, accountPassphrases }` | shared (`src/shared/storage.ts`) | Stored in `storage.session` by default (cleared on browser exit) unless `rememberPassphraseOnDisk` is enabled. |
 | `gemini_account_identity_registry` | `{ byHash: { [hash]: email }, byIndex: { [urlIndex]: email } }` | shared (`src/shared/account.ts`) | Plain-text emails. `byHash` is needed to open the local vault; `byIndex` remembers the account of `/u/<n>`. |
@@ -90,10 +91,12 @@ Version: 2.2.8 (Extension) / 0.2.7 (Backend)
 
 ## Encryption formats and backups (2.2.8 / 0.2.7)
 
-- **Old format** (written for server data): `ciphertext` = Base64 AES-GCM-256 output. Key: PBKDF2-SHA256, 310,000 rounds, salt = UTF-8 bytes of the account hash.
-- **`GPS2` format** (read since 2.2.8; written for backup files): Base64 of `"GPS2"` (4 bytes) | rounds (uint32 big endian) | salt (16 bytes) | AES-GCM data. `iv` stays a separate field. Writers use 600,000 rounds; readers reject values outside 100,000–5,000,000 and try the old format when `GPS2` data cannot be opened.
+- **Old format** (read only since 2.2.9): `ciphertext` = Base64 AES-GCM-256 output. Key: PBKDF2-SHA256, 310,000 rounds, salt = UTF-8 bytes of the account hash.
+- **`GPS2` format** (read since 2.2.8; written for server data since 2.2.9, and for backup files): Base64 of `"GPS2"` (4 bytes) | rounds (uint32 big endian) | salt (16 bytes) | AES-GCM data. `iv` stays a separate field. Writers use 600,000 rounds; readers reject values outside 100,000–5,000,000 and try the old format when `GPS2` data cannot be opened.
 - **Keys:** `SyncKey` (`src/shared/crypto.ts`) holds a non-extractable PBKDF2 key and caches one AES key per salt + rounds. The local vault is unchanged.
 - **Passphrases:** new ones need 12 characters; one already stored, or one that opens the server data, is accepted as it is.
+- **Conversion (2.2.9):** a pull that finds old-format data with nothing left to reconcile raises the workspace `version` by one, marks it dirty and pushes it.
+- **Change passphrase** (`src/shared/passphraseChange.ts`): pull, verify, push `version + 1` with a new salt for each account. A failed upload restores the earlier ones with the old passphrase (`version + 2`). `SYNC_PUSH` accepts `keepMeta: true`: the background then skips `sync_meta` and the push history.
 - **Encrypted backup file:** `{ version: 4, format: "gp-backup-encrypted", iv, ciphertext }`, `ciphertext` in `GPS2` format over the gzip envelope of the version 3 backup JSON. Readable backups stay `version: 3`.
 
 ## Data safety and merging (2.2.7 / 0.2.6)
