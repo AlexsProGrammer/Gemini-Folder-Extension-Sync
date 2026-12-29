@@ -54,17 +54,19 @@ function isVisibleElement(el: HTMLElement): boolean {
   return style.display !== 'none' && style.visibility !== 'hidden';
 }
 
+/** Number of visible user messages in the transcript. */
+export function countUserTurns(): number {
+  const selector = USER_TURN_SELECTORS.join(', ');
+  return Array.from(document.querySelectorAll<HTMLElement>(selector)).filter((node) => {
+    // One message matches several selectors; count only the outermost element.
+    if (node.parentElement?.closest(selector)) return false;
+    if (node.closest(EXCLUDED_ROOTS)) return false;
+    return isVisibleElement(node) && Boolean((node.textContent || '').trim());
+  }).length;
+}
+
 export function hasUserTurnsInChat(): boolean {
-  for (const selector of USER_TURN_SELECTORS) {
-    const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector));
-    for (const node of nodes) {
-      if (node.closest(EXCLUDED_ROOTS)) continue;
-      if (!isVisibleElement(node)) continue;
-      if (!(node.textContent || '').trim()) continue;
-      return true;
-    }
-  }
-  return false;
+  return countUserTurns() > 0;
 }
 
 export function findChatComposer(): HTMLElement | null {

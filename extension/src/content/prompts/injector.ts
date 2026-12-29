@@ -3,18 +3,20 @@ const PROMPT_BTN_ATTR = 'data-gp-prompt-btn';
 const PROMPT_BTN_ID = 'gp-prompt-btn';
 const INSTR_BTN_ATTR = 'data-gp-instructions-btn';
 const INSTR_BTN_ID = 'gp-instructions-btn';
-const TOOL_HINTS = ['tools', '\u5de5\u5177'];
+const TOOL_HINTS = ['tools', '\u5de5\u5177', 'werkzeug'];
 const UPLOAD_HINTS = [
     'upload',
     'add files',
     'add file',
     '\u9644\u4ef6',
     '\u4e0a\u4f20',
-    '\u6587\u4ef6'
+    '\u6587\u4ef6',
+    'hochladen',
+    'datei'
 ];
-const MIC_HINTS = ['mic', 'microphone', '\u9ea6\u514b\u98ce'];
-const SPEED_HINTS = ['fast', 'quick', '\u5feb\u901f'];
-const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406'];
+const MIC_HINTS = ['mic', 'microphone', '\u9ea6\u514b\u98ce', 'mikrofon'];
+const SPEED_HINTS = ['fast', 'quick', '\u5feb\u901f', 'schnell'];
+const THINKING_HINTS = ['thinking', 'reasoning', '\u601d\u8003', '\u63a8\u7406', 'denken', 'denkt'];
 
 const PROMPT_ICON_SVG = `
 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -42,6 +44,13 @@ let onInstructionsClick: (() => void) | null = null;
 let instructionsButtonVisible = false;
 
 const INJECT_DEBOUNCE_MS = 250;
+const MAX_RETRY_DELAY_MS = 5_000;
+
+/** Wait before the next search, while no place for the button was found. */
+let retryDelayMs = 0;
+let nextAttemptAt = 0;
+let retryTimer: number | null = null;
+let searchedComposer: HTMLElement | null = null;
 
 /**
  * Registers the click handler for the optional "Add project instructions"
@@ -126,7 +135,7 @@ function isIgnoredControl(el: HTMLElement): boolean {
     const text = elementVisibleText(el);
     const nodeType = normalize(el.getAttribute('data-node-type'));
     const tag = normalize(el.tagName);
-    if (['chat', 'task', '聊天', '任务'].includes(text)) return true;
+    if (['chat', 'task', '聊天', '任务', 'aufgabe'].includes(text)) return true;
     if (containsAnyHint(label, MIC_HINTS) || containsAnyHint(text, MIC_HINTS)) return true;
     if (containsAnyHint(label, SPEED_HINTS) || containsAnyHint(text, SPEED_HINTS)) return true;
     if (containsAnyHint(label, THINKING_HINTS) || containsAnyHint(text, THINKING_HINTS)) return true;
@@ -244,10 +253,14 @@ function collectComposerControls(composer: HTMLElement): HTMLElement[] {
 
 function findToolsAnchorByText(composer: HTMLElement): HTMLElement | undefined {
     // 新版的模式切换与输入工具栏距离很近，先用输入区结构定位上传/工具入口。
+    // Structure comes first and works in every interface language.
     const composerRoot = findComposerRoot(composer);
-    const toolbarTools = Array.from(composerRoot.querySelectorAll<HTMLElement>(
-        'simplified-input-menu button, .leading-actions-wrapper button'
-    )).find((el) => isVisibleElement(el) && !isIgnoredControl(el) && (hasToolHint(el) || hasUploadHint(el)));
+    const toolbarButtons = Array.from(composerRoot.querySelectorAll<HTMLElement>(
+        'simplified-input-menu button, .toolbox-drawer-button, .leading-actions-wrapper button'
+    )).filter((el) => isVisibleElement(el) && !isIgnoredControl(el));
+    // Labels only choose between several structural matches.
+    const toolbarTools =
+        toolbarButtons.find((el) => hasToolHint(el) || hasUploadHint(el)) ?? toolbarButtons[0];
     if (toolbarTools) return toolbarTools;
     const globalTools = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]'))
         .map((el) => el.closest<HTMLElement>('button, [role="button"]') || el)
@@ -469,6 +482,20 @@ function tryInject() {
 
     const composer = findComposer();
     if (!composer) return;
+    if (composer !== searchedComposer) {
+        searchedComposer = composer;
+        retryDelayMs = 0;
+        nextAttemptAt = 0;
+    }
+    const wait = nextAttemptAt - Date.now();
+    if (wait > 0) {
+        // One late attempt for the change that arrived during the pause.
+        retryTimer ??= window.setTimeout(() => {
+            retryTimer = null;
+            tryInject();
+        }, wait);
+        return;
+    }
     const root = findComposerRoot(composer);
     if (currentButton && document.body.contains(currentButton)) {
         if (root.contains(currentButton) && !currentButton.closest('gem-segmented-button, gem-segmented-button-group, [role="tablist"]')) {
@@ -485,6 +512,7 @@ function tryInject() {
 
     const anchorButton = findToolsAnchorByText(composer) || findAnchorNearComposer(composer);
     if (!anchorButton) {
+        backOff();
         return;
     }
 
@@ -494,6 +522,7 @@ function tryInject() {
     const composerMidX = composerRect.left + composerRect.width / 2;
     if (anchorCenterX > composerMidX + 16) {
         log('Skip right-side anchor for prompt button:', anchorButton);
+        backOff();
         return;
     }
 
@@ -501,10 +530,17 @@ function tryInject() {
     const targetContainer = insertion.container || root;
     if (!targetContainer) return;
     currentComposerRoot = root;
+    retryDelayMs = 0;
+    nextAttemptAt = 0;
 
     log('Found anchor:', anchorButton, 'Container:', targetContainer);
 
     createAndInjectButton(targetContainer, insertion.sibling);
+}
+
+function backOff(): void {
+    retryDelayMs = Math.min(MAX_RETRY_DELAY_MS, Math.max(INJECT_DEBOUNCE_MS * 2, retryDelayMs * 2));
+    nextAttemptAt = Date.now() + retryDelayMs;
 }
 
 /** Applies the circular icon-button look shared by both composer buttons. */
@@ -764,38 +800,95 @@ export function removeInstructionPill(): void {
     findInstructionPill()?.remove();
 }
 
-/** Strips the injected instruction block from the composer, keeping user text. */
-function stripInstructionsBlock(composer: HTMLElement): void {
-    const full = composer.textContent || '';
+/** Offsets of the instruction block within `full`, or null without one. */
+function findInstructionsBlock(full: string): { start: number; end: number } | null {
     const start = full.indexOf(PROJECT_INSTRUCTIONS_MARKER);
-    if (start === -1) return;
+    if (start === -1) return null;
 
-    const sentinelClose = full.indexOf(`\n${PROJECT_INSTRUCTIONS_END_MARKER}`, start);
+    const sentinelClose = full.indexOf(PROJECT_INSTRUCTIONS_END_MARKER, start);
     let close = -1;
     if (sentinelClose >= 0) {
-        close = sentinelClose + 1 + PROJECT_INSTRUCTIONS_END_MARKER.length;
+        close = sentinelClose + PROJECT_INSTRUCTIONS_END_MARKER.length;
     } else {
-        const inlineSentinelClose = full.indexOf(PROJECT_INSTRUCTIONS_END_MARKER, start);
-        if (inlineSentinelClose >= 0) {
-            close = inlineSentinelClose + PROJECT_INSTRUCTIONS_END_MARKER.length;
-        } else {
-            const newlineClose = full.indexOf('\n]', start);
-            close = newlineClose >= 0
-                ? newlineClose + 2
-                : full.indexOf(']', start + PROJECT_INSTRUCTIONS_MARKER.length) + 1;
+        const newlineClose = full.indexOf('\n]', start);
+        close = newlineClose >= 0
+            ? newlineClose + 2
+            : full.indexOf(']', start + PROJECT_INSTRUCTIONS_MARKER.length) + 1;
+    }
+    return { start, end: close > start ? close : full.length };
+}
+
+/**
+ * DOM range covering the instruction block and the blank line that was inserted
+ * after it, leaving the user's own text and line breaks untouched.
+ */
+export function instructionsBlockRange(composer: HTMLElement): Range | null {
+    const block = findInstructionsBlock(composer.textContent || '');
+    if (!block) return null;
+
+    const texts: Text[] = [];
+    const walker = document.createTreeWalker(composer, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) texts.push(walker.currentNode as Text);
+
+    const range = document.createRange();
+    let offset = 0;
+    let startSet = false;
+    for (const node of texts) {
+        const next = offset + node.data.length;
+        if (!startSet && block.start < next) {
+            range.setStart(node, block.start - offset);
+            startSet = true;
+        }
+        if (startSet && block.end <= next) {
+            let end = block.end - offset;
+            while (end < block.end - offset + 2 && node.data[end] === '\n') end += 1;
+            range.setEnd(node, end);
+            if (end === node.data.length) extendOverSeparator(range, composer, node);
+            return range;
+        }
+        offset = next;
+    }
+    return null;
+}
+
+/** Editors keep each line in its own element: take the one empty line along. */
+function extendOverSeparator(range: Range, composer: HTMLElement, last: Text): void {
+    let line: Node = last;
+    while (line.parentNode && line.parentNode !== composer) line = line.parentNode;
+    let next = line.nextSibling;
+    // Siblings of a bare text node are inline content of the same line.
+    if (line === last) {
+        if (next?.nodeName === 'BR') {
+            range.setEndAfter(next.nextSibling?.nodeName === 'BR' ? next.nextSibling : next);
+        }
+        return;
+    }
+    if (next && !(next.textContent || '').trim()) next = next.nextSibling;
+    if (next) range.setEnd(next, 0);
+}
+
+/** Strips the injected instruction block from the composer, keeping user text. */
+function stripInstructionsBlock(composer: HTMLElement): void {
+    const range = instructionsBlockRange(composer);
+    const selection = window.getSelection();
+    if (range && selection) {
+        composer.focus();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        // Through the editor's own command, like the insertion.
+        if (document.execCommand?.('delete') && !composerContainsInstructions(composer)) {
+            dispatchComposerInputEvents(composer);
+            return;
         }
     }
-    const end = close > start ? close : full.length;
 
-    const before = full.slice(0, start).replace(/\s+$/, '');
-    const after = full.slice(end).replace(/^\s+/, '');
-    const remaining = before
-        ? after
-            ? `${before}\n${after}`
-            : before
-        : after;
-
-    composer.textContent = remaining;
+    // Fallback for editors that reject the command; loses formatting.
+    const full = composer.textContent || '';
+    const block = findInstructionsBlock(full);
+    if (!block) return;
+    const before = full.slice(0, block.start).replace(/\s+$/, '');
+    const after = full.slice(block.end).replace(/^\s+/, '');
+    composer.textContent = before && after ? `${before}\n${after}` : before || after;
     dispatchComposerInputEvents(composer);
 }
 

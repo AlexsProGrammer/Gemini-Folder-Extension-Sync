@@ -8,6 +8,9 @@ export const SIDEBAR_SELECTOR =
 const OVERLAY_HOST_ID = 'gemini-projects-overlay';
 const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems'];
 const CHATS_SECTION_LABELS_EN = ['Chats', 'Recent', 'Recents', 'Recent chats'];
+// German is only a fallback: the structural checks run first.
+const CHATS_SECTION_LABELS_DE = ['Zuletzt', 'Letzte Chats', 'Neueste'];
+const SIDEBAR_LANDMARK_LABELS_DE = ['Neuer Chat', 'Chats suchen', 'Zuletzt'];
 const SIDEBAR_LANDMARK_LABELS_EN = ['New chat', 'Search chats', 'Gems', 'Notebooks', 'Recents'];
 const GEMS_SECTION_LABELS_ZH = ['\u5b9d\u77f3', '\u6211\u7684 Gem', '\u6211\u7684 Gems'];
 const CHATS_SECTION_LABELS_ZH = ['\u804a\u5929\u8bb0\u5f55', '\u6700\u8fd1', '\u6700\u8fd1\u804a\u5929', '\u6700\u8fd1\u5bf9\u8bdd'];
@@ -51,14 +54,14 @@ function getSectionLabelGroups(): {
       gemsPrimary: GEMS_SECTION_LABELS_ZH,
       chatsPrimary: CHATS_SECTION_LABELS_ZH,
       gemsFallback: GEMS_SECTION_LABELS_EN,
-      chatsFallback: CHATS_SECTION_LABELS_EN
+      chatsFallback: [...CHATS_SECTION_LABELS_EN, ...CHATS_SECTION_LABELS_DE]
     };
   }
   return {
     gemsPrimary: GEMS_SECTION_LABELS_EN,
     chatsPrimary: CHATS_SECTION_LABELS_EN,
     gemsFallback: GEMS_SECTION_LABELS_ZH,
-    chatsFallback: CHATS_SECTION_LABELS_ZH
+    chatsFallback: [...CHATS_SECTION_LABELS_DE, ...CHATS_SECTION_LABELS_ZH]
   };
 }
 
@@ -171,6 +174,10 @@ function isPrimaryNavAction(normalizedText: string): boolean {
   if (!normalizedText) return false;
   const labels = [
     'new chat',
+    'neuer chat',
+    'chats suchen',
+    'bilder',
+    'bibliothek',
     'search chat',
     'search chats',
     'images',
@@ -193,7 +200,10 @@ function isPrimaryNavAction(normalizedText: string): boolean {
 }
 
 function findSidebarByLandmarks(): HTMLElement | null {
-  const landmarkLabels = mergeLabels(SIDEBAR_LANDMARK_LABELS_EN, SIDEBAR_LANDMARK_LABELS_ZH);
+  const landmarkLabels = mergeLabels(
+    [...SIDEBAR_LANDMARK_LABELS_EN, ...SIDEBAR_LANDMARK_LABELS_DE],
+    SIDEBAR_LANDMARK_LABELS_ZH
+  );
   const elements = Array.from(
     document.querySelectorAll<HTMLElement>(
       'nav, aside, section, [role="navigation"], [role="complementary"], [class*="sidenav"]'

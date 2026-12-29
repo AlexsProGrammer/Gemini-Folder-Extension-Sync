@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.3.1 (Extension) / 0.3.0 (Backend)
+Version: 2.3.2 (Extension) / 0.3.1 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -138,6 +138,13 @@ Version: 2.3.1 (Extension) / 0.3.0 (Backend)
 - **Messages:** `SYNC_OPEN_SETTINGS_PAGE { accountId? }` → `{ opened, error? }`; `SYNC_STATUS_RELAY { detail }` → other Gemini tabs receive `SYNC_STATUS_CHANGED { detail }`; `SYNC_DATA_WIPED` → Gemini tabs receive it and reload. Replaces `BroadcastChannel('gp-sync-coord')`.
 - **Sender check:** own extension ID and `sender.url` required (Gemini or own page). `SYNC_SESSION_CLEAR`, `SYNC_CHECK_PERMISSION`, `SYNC_OPEN_PERMISSION_PAGE`, `SYNC_DATA_WIPED`: own pages only.
 - **`http://` rule:** `checkServerUrl()` (`src/shared/serverOrigin.ts`) allows it for `localhost`, `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `*.local`, `::1`, `fc00::/7`, `fe80::/10`. Otherwise pull, push and enqueue return error kind `insecure_url`, which pauses the account.
+
+## Gemini integration (2.3.2 / 0.3.1)
+
+- No storage keys, messages, routes or data formats changed.
+- `prompts/instructionGuard.ts`: after an insertion, a blank composer means **sent** if the conversation id changed or the user-message count (`countUserTurns`) rose within `SEND_SETTLE_MS` (2 s), else **deleted** (dismissed for that chat). The text is verified once after `VERIFY_DELAY_MS` (300 ms).
+- `dom/unpinDetector.ts`: a chat seen with a pin icon in this page session and then without it in 2 scans in a row is saved with `isPinned: false` (`setWorkspaceChatPinned`). Chats never seen with the icon are not touched.
+- Prompt button: structural selectors first (`simplified-input-menu button`, `.toolbox-drawer-button`, `.leading-actions-wrapper button`), labels only choose between matches or serve as fallback. Failed searches back off up to 5 s.
 
 ## History, backups and operations (2.3.1 / 0.3.0)
 

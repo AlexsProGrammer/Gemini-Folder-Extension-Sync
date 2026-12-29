@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.2 (Extension) / 0.3.1 (Backend) — Gemini Integration
+
+- **Deleted instructions stay deleted:** If you remove the project instructions from the message by hand, they are not added again in that chat. After sending a message they are added as before.
+- **One attempt only:** If Gemini's editor does not keep the instructions, the extension stops and offers the **Add instructions** button, even if it is switched off.
+- **Remove keeps your formatting:** Only the instruction block is deleted; your text and line breaks stay.
+- **Unpinning is noticed:** A chat you unpin in Gemini is unpinned in the extension too.
+- **Browser menu:** **Shift + right-click** on a sidebar chat opens the browser's own menu.
+- **German interface:** German labels are recognized, and the prompt button is found by the page structure first. It also searches less often while there is no place for it.
+- **Backend:** Version number only, no changes.
+
 ## 2.3.1 (Extension) / 0.3.0 (Backend) — History, Backups and Safer Operation
 
 - **Restore an earlier version:** The sync settings page lists the versions your server kept, shows how many projects, chats and prompts one holds, and restores it on all your devices. **Undo** brings back what this browser held before. Needs backend 0.3.0.

@@ -161,7 +161,8 @@ Details and the full key registry behavior: [`backend/README.md`](backend/README
 
 ### System Prompt Injection
 - Two independent modes, both toggleable in Settings → Features: **Auto** (new blank conversations in a project automatically receive the project's system prompt in the composer) and **Button** (a manual "Add instructions" button next to the prompt-library button in the chat window).
-- In-composer pill shows "Instructions Applied" with a one-click Remove.
+- In-composer pill shows "Instructions Applied" with a one-click Remove. Deleting the text by hand also keeps it out of that chat.
+- **Shift + right-click** on a sidebar chat opens the browser's menu instead of Gemini's.
 - Ongoing multi-turn conversations are never injected (idempotent).
 
 ## Privacy & GDPR

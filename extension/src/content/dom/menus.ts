@@ -340,6 +340,8 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): ChatMe
   // augment it with the extension items. Falls back to the extension picker
   // when the native menu cannot be opened.
   document.addEventListener('contextmenu', (event) => {
+    // Shift + right-click keeps the browser's own menu.
+    if (event.shiftKey) return;
     const target = event.target as HTMLElement | null;
     if (!target || !enhancerOptions || !target.closest(SIDEBAR_SELECTOR)) return;
     const row = findChatRowFromTarget(target);
