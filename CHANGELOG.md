@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.5 (Extension) / 0.2.4 (Backend) — Page Isolation
+
+- **Sync settings have their own page:** Server URL, API key, passphrase, connection test, backup export/import and "Delete all local data" moved from the dialog inside Gemini to an extension page. Open it with **Open sync settings** in the settings dialog, or from the browser's extension options. The dialog in Gemini keeps the feature switches and shows the sync status.
+- **Gemini's page can no longer read your data:** Internal events, including sync conflicts, are no longer sent through `window`. The panel, overlay, prompt picker and conflict dialog live in closed shadow roots.
+- **Forged data is ignored:** A fake conflict event from the page opens nothing, and sync status is passed between tabs by the extension instead of a channel the page can read.
+- **`http://` servers:** Allowed for local network addresses only, with a warning. **If your server has a public `http://` address, sync stops with a message until you use `https://`.**
+- **Stricter message checks:** The background script rejects messages without a sender address, and accepts some only from the extension's own pages.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.4 (Extension) / 0.2.3 (Backend) — Sync Reliability
 
 - **"In sync" means the server has your data:** If the server's data was deleted or restored from an older backup, the extension now uploads it again. It no longer shows "in sync" based only on its own records, and a newer edit from another device is still reported as a conflict.

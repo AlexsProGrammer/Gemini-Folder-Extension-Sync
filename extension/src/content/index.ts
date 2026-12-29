@@ -1,4 +1,4 @@
-import { ChatRef, Project, RuntimeState, StoredState, SyncMeta, SyncStatus } from '../shared/types';
+import { ChatRef, Project, RuntimeState, StoredState, SyncMeta, SyncStatus, TabMessage } from '../shared/types';
 import { normalizeCanonicalChatUrl, withActiveAccountScope } from '../shared/account';
 import { errorMessage, errorName, errorStack, sanitizeStorageValue, storageLocalGet, storageLocalSet, webext } from '../shared/webext';
 import {
@@ -33,6 +33,8 @@ import {
   SYNC_STATUS_EVENT,
   WORKSPACE_UPDATED_EVENT
 } from '../shared/syncEngine';
+import { on } from '../shared/eventBus';
+import { findOwnHost } from './dom/shadowRoots';
 import {
   ACCOUNT_CHANGED_EVENT,
   AccountChangeDetail,
@@ -78,7 +80,7 @@ import {
 import { installSidebarInspector } from './sidebarInspector';
 import { CHAT_DRAG_MIME, createProjectsPanel } from './ui/projectsPanel';
 
-const BUILD_MARKER = '2.2.4';
+const BUILD_MARKER = '2.2.5';
 const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
@@ -212,6 +214,31 @@ async function ensureSyncUnlocked(accountHash: string): Promise<boolean> {
   return task;
 }
 
+/** Drops the key and unlocks again with the settings as they are now. */
+async function reunlockSync(accountHash: string): Promise<void> {
+  syncEngine.clearPassphrase(accountHash);
+  // An unlock that is still running read the old settings.
+  await unlockInFlight.get(accountHash);
+  syncEngine.clearPassphrase(accountHash);
+  await ensureSyncUnlocked(accountHash);
+}
+
+/** Status changes of other tabs and a data wipe arrive from the background script. */
+function installTabMessageListener(): void {
+  webext.runtime?.onMessage?.addListener((message: TabMessage, sender: { id?: string }) => {
+    if (sender?.id !== webext.runtime.id) return;
+    const incoming = sanitizeStorageValue(message);
+    if (incoming?.action === 'SYNC_STATUS_CHANGED') {
+      syncEngine.applyRemoteStatus(incoming.detail);
+    } else if (incoming?.action === 'SYNC_DATA_WIPED') {
+      const accountHash = getActiveAccountHash();
+      // Without a key nothing can be pushed while the page unloads.
+      if (accountHash) syncEngine.clearPassphrase(accountHash);
+      window.location.reload();
+    }
+  });
+}
+
 /**
  * Sync engine bootstrap: local workspace writes debounce a background push,
  * window focus / connectivity changes trigger reconciliation pulls, and
@@ -271,7 +298,7 @@ function initWorkspaceSync(): void {
     syncEngine.setOnlineState(false);
   });
 
-  window.addEventListener(WORKSPACE_UPDATED_EVENT, () => {
+  on(WORKSPACE_UPDATED_EVENT, () => {
     loadInitialState()
       .catch(() => undefined)
       .then(() => {
@@ -281,25 +308,19 @@ function initWorkspaceSync(): void {
       });
   });
 
-  window.addEventListener(SYNC_CONFLICT_EVENT, (event) => {
-    const detail = (event as CustomEvent).detail as {
-      accountId?: string;
-      localState?: unknown;
-      remoteState?: unknown;
-    };
-    console.warn('[gemini-projects] sync conflict awaiting resolution', detail?.accountId);
+  on(SYNC_CONFLICT_EVENT, ({ accountId }) => {
+    console.warn('[gemini-projects] sync conflict awaiting resolution', accountId);
   });
 
-  window.addEventListener(SYNC_STATUS_EVENT, (event) => {
-    const detail = (event as CustomEvent).detail as { accountId?: string; status?: string; message?: string };
+  on(SYNC_STATUS_EVENT, (detail) => {
     const activeAccountHash = getActiveAccountHash();
     if (!detail?.status || !activeAccountHash || detail.accountId !== activeAccountHash) {
       return;
     }
-    panel?.updateSyncStatus(detail.status as SyncStatus, detail.message);
+    panel?.updateSyncStatus(detail.status, detail.message);
   });
 
-  window.addEventListener('gemini-workspace:vault-locked', () => {
+  on('gemini-workspace:vault-locked', () => {
     applyVaultLockedNotice();
   });
 
@@ -340,8 +361,7 @@ function initWorkspaceSync(): void {
       if (changes[SYNC_SETTINGS_KEY]) {
         const change = changes[SYNC_SETTINGS_KEY] as { newValue?: unknown } | undefined;
         if (!isOwnSyncSettingsChange(change?.newValue)) {
-          syncEngine.clearPassphrase(accountHash);
-          void ensureSyncUnlocked(accountHash);
+          void reunlockSync(accountHash);
         }
       }
       if (changes[getSyncMetaKey(accountHash)]) {
@@ -381,7 +401,8 @@ async function bootstrap() {
   installChatDragSources();
   initAccountWatcher();
   initWorkspaceSync();
-  window.addEventListener(ACCOUNT_CHANGED_EVENT, handleAccountChanged);
+  installTabMessageListener();
+  on(ACCOUNT_CHANGED_EVENT, handleAccountChanged);
   await loadInitialState();
   refreshSyncStatusBadge();
   // Resume server sync for this account (re-derives the key + initial pull).
@@ -611,8 +632,7 @@ function initProjectInstructionInjection(): void {
     }
   }
 
-  window.addEventListener(FEATURE_SETTINGS_CHANGED_EVENT, (event) => {
-    const detail = (event as CustomEvent<FeatureSettings | undefined>).detail;
+  on(FEATURE_SETTINGS_CHANGED_EVENT, (detail) => {
     if (detail) {
       cachedFeatureSettings = detail;
       refreshInstructionsButton();
@@ -847,8 +867,7 @@ function observeDocumentForSidebar() {
   scheduleRescan(0);
 }
 
-function handleAccountChanged(event: Event): void {
-  const detail = (event as CustomEvent<AccountChangeDetail>).detail;
+function handleAccountChanged(detail: AccountChangeDetail): void {
   console.info(
     '[gemini-projects] account changed',
     detail?.previousHash ?? '(initial)',
@@ -1233,25 +1252,9 @@ function applyNativeChatVisibility(index?: SidebarIndex) {
 
 function installChatDragSources() {
   document.addEventListener('dragstart', (event) => {
-    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-    const panelRow = path.find(
-      (node) => node instanceof HTMLElement && node.dataset?.gpChatId
-    ) as HTMLElement | undefined;
-    if (panelRow) {
-      const id = panelRow.dataset.gpChatId;
-      if (id) {
-        try {
-          event.dataTransfer?.setData(CHAT_DRAG_MIME, id);
-          event.dataTransfer?.setData('text/plain', id);
-          if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copyMove';
-        } catch {
-          // Some engines restrict dataTransfer writes; the drop handler tolerates it.
-        }
-        return;
-      }
-    }
     const target = event.target as HTMLElement | null;
-    if (!target) return;
+    // Panel rows are inside a closed shadow root; the panel fills in their data.
+    if (!target || target.id === 'gemini-projects-host') return;
     const conversationId =
       getConversationId(target as Element) || getConversationIdFromChatRow(target);
     if (!conversationId) return;

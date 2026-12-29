@@ -19,6 +19,7 @@ import {
   WORKSPACE_SCHEMA_VERSION
 } from './storage';
 import { breakProjectParentCycles } from './schemas';
+import { emit } from './eventBus';
 import {
   requestCancelPendingPush,
   requestEnqueuedPush,
@@ -27,7 +28,7 @@ import {
   requestRemotePush
 } from './syncClient';
 import { promptFingerprint } from './promptFingerprint';
-import { errorMessage, errorName } from './webext';
+import { errorMessage, errorName, runtimeSendMessage } from './webext';
 import type {
   ChatRef,
   EncryptedSyncEnvelope,
@@ -48,11 +49,6 @@ export const WORKSPACE_UPDATED_EVENT = 'gemini-workspace:workspace-updated';
 
 /** Coalesces rapid local modifications into a single remote push. */
 const PUSH_DEBOUNCE_MS = 750;
-
-function dispatchWindowEvent<T>(name: string, detail: T): void {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent<T>(name, { detail }));
-}
 
 function isOnline(): boolean {
   if (typeof navigator === 'undefined') return true;
@@ -201,6 +197,7 @@ const AUTH_CIRCUIT_BREAKER_ERRORS = new Set<SyncErrorKind>([
   'forbidden',
   'permission_denied',
   'permission_pattern_rejected',
+  'insecure_url',
   'decryption_failed'
 ]);
 
@@ -223,6 +220,8 @@ function formatSyncErrorMessage(error: SyncErrorKind, status?: number, message?:
       return message ?? 'Host permission for sync server is not granted. Open Sync settings to grant access.';
     case 'permission_pattern_rejected':
       return message ?? 'The browser rejected the host permission pattern for the sync server.';
+    case 'insecure_url':
+      return message ?? 'The sync server must use https://.';
     case 'rate_limited':
       return message ?? 'Rate limited by sync server (429).';
     case 'payload_too_large':
@@ -279,32 +278,17 @@ export class SyncEngine {
   private debounceWakers = new Map<string, () => void>();
   private inFlightPulls = new Map<string, Promise<void>>();
   private online = isOnline();
-  private coordChannel: BroadcastChannel | null = null;
 
-  constructor() {
-    if (typeof BroadcastChannel === 'function') {
-      try {
-        this.coordChannel = new BroadcastChannel('gp-sync-coord');
-        this.coordChannel.onmessage = (event) => {
-          const msg = event.data as { type?: string; detail?: SyncStatusDetail } | null;
-          if (msg?.type === 'status' && msg.detail?.accountId && msg.detail?.status) {
-            this.applyRemoteStatus(msg.detail);
-          }
-        };
-      } catch {
-        this.coordChannel = null;
-      }
-    }
-  }
-
-  private applyRemoteStatus(detail: SyncStatusDetail): void {
+  /** A status another tab reported, delivered by the background script. */
+  applyRemoteStatus(detail: SyncStatusDetail): void {
+    if (!detail?.accountId || !detail.status) return;
     this.statuses.set(detail.accountId, detail.status);
     if (detail.message) {
       this.statusMessages.set(detail.accountId, detail.message);
     } else {
       this.statusMessages.delete(detail.accountId);
     }
-    dispatchWindowEvent(SYNC_STATUS_EVENT, detail);
+    emit(SYNC_STATUS_EVENT, detail);
   }
 
   private withSyncLock<T>(
@@ -1122,7 +1106,7 @@ export class SyncEngine {
         this.confirmedVersions.set(accountHash, remoteState.version);
       }
       if (outcome.kind === 'adopted') {
-        dispatchWindowEvent(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
+        emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
         this.setStatus(accountHash, 'synced');
         return;
       }
@@ -1173,7 +1157,7 @@ export class SyncEngine {
         await updateSyncMeta(accountHash, { op: 'adopted', version: conflict.remoteState.version });
       });
       this.confirmedVersions.set(accountHash, conflict.remoteState.version);
-      dispatchWindowEvent(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
+      emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
       this.setStatus(accountHash, 'synced');
       return;
     }
@@ -1205,7 +1189,7 @@ export class SyncEngine {
         localVersion: merged.version
       });
     });
-    dispatchWindowEvent(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
+    emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
     await this.executePush(accountHash);
   }
 
@@ -1217,11 +1201,7 @@ export class SyncEngine {
     const conflict: SyncConflictDetail = { localState, remoteState };
     this.unresolvedConflicts.set(accountHash, conflict);
     this.setStatus(accountHash, 'conflict');
-    dispatchWindowEvent<SyncConflictDetail & { accountId: string }>(SYNC_CONFLICT_EVENT, {
-      accountId: accountHash,
-      localState,
-      remoteState
-    });
+    emit(SYNC_CONFLICT_EVENT, { accountId: accountHash });
   }
 
   private setStatus(accountId: string, status: SyncStatus, message?: string): void {
@@ -1232,12 +1212,10 @@ export class SyncEngine {
       this.statusMessages.delete(accountId);
     }
     const detail: SyncStatusDetail = { accountId, status, ...(message ? { message } : {}) };
-    dispatchWindowEvent(SYNC_STATUS_EVENT, detail);
-    try {
-      this.coordChannel?.postMessage({ type: 'status', detail });
-    } catch {
-      // BroadcastChannel closed or unavailable.
-    }
+    emit(SYNC_STATUS_EVENT, detail);
+    // Other tabs hear about it through the background script: a
+    // BroadcastChannel would be shared with the page.
+    void runtimeSendMessage({ action: 'SYNC_STATUS_RELAY', detail }).catch(() => undefined);
   }
 }
 

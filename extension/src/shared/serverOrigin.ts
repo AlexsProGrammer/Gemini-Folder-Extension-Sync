@@ -12,6 +12,49 @@ function parseHttpUrl(serverUrl: string): URL | null {
   }
 }
 
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/** Addresses that stay on this machine or the local network. */
+function isLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  if (host === 'localhost' || host.endsWith('.local')) return true;
+  if (host.startsWith('[')) {
+    // ::1, unique local fc00::/7 and link local fe80::/10.
+    return host === '[::1]' || /^\[(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
+  }
+  // The URL parser has already turned every IPv4 spelling into dotted decimal.
+  const match = IPV4_RE.exec(host);
+  if (!match) return false;
+  const [a, b] = [Number(match[1]), Number(match[2])];
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254)
+  );
+}
+
+export const INSECURE_URL_MESSAGE =
+  'This server address uses http://, which would send the API key unprotected over the internet. ' +
+  'Use https:// (http:// is allowed for local network addresses only).';
+
+export const LOCAL_HTTP_WARNING =
+  'http:// is not encrypted: anyone on this network can read your API key.';
+
+export type ServerUrlCheck =
+  | { ok: true; warning?: string }
+  | { ok: false; reason: 'invalid' | 'insecure'; message: string };
+
+export function checkServerUrl(serverUrl: string): ServerUrlCheck {
+  const url = parseHttpUrl(serverUrl);
+  if (!url) return { ok: false, reason: 'invalid', message: 'Enter a valid http(s) server URL.' };
+  if (url.protocol === 'https:') return { ok: true };
+  return isLocalHostname(url.hostname)
+    ? { ok: true, warning: LOCAL_HTTP_WARNING }
+    : { ok: false, reason: 'insecure', message: INSECURE_URL_MESSAGE };
+}
+
 /** Firefox match patterns do not allow ports. */
 export function toPermissionPattern(serverUrl: string): string | null {
   const url = parseHttpUrl(serverUrl);

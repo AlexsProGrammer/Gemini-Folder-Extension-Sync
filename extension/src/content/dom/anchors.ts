@@ -1,3 +1,4 @@
+import { attachClosedShadow, findOwnHost } from './shadowRoots';
 import type { SidebarIndex } from './nativeChats';
 
 const PROJECTS_HOST_ID = 'gemini-projects-host';
@@ -349,14 +350,14 @@ function findFirstConversationList(root: ParentNode): HTMLElement | null {
   return links[0].parentElement;
 }
 
-function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
-  let host = document.getElementById(OVERLAY_HOST_ID) as HTMLElement | null;
+export function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
+  let host = findOwnHost(OVERLAY_HOST_ID);
   if (!host) {
     host = document.createElement('div');
     host.id = OVERLAY_HOST_ID;
     host.style.all = 'initial';
     document.documentElement.appendChild(host);
-    const shadow = host.attachShadow({ mode: 'open' });
+    const shadow = attachClosedShadow(host);
     shadow.innerHTML = `
       <style>
         :host { all: initial; }
@@ -378,15 +379,14 @@ function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
       </div>
     `;
   }
-  const shadow = host.shadowRoot as ShadowRoot;
-  return { host, shadow };
+  return { host, shadow: attachClosedShadow(host) };
 }
 
 export function injectProjectsSection(
   root: HTMLElement,
   chatsSection: HTMLElement | null
 ): { host: HTMLElement; shadow: ShadowRoot; overlayShadow: ShadowRoot } {
-  let host = document.getElementById(PROJECTS_HOST_ID) as HTMLElement | null;
+  let host = findOwnHost(PROJECTS_HOST_ID);
   const { parent, insertBefore } = getStableProjectsInsertion(root, chatsSection);
   if (!host) {
     host = document.createElement('div');
@@ -409,7 +409,7 @@ export function injectProjectsSection(
     parent.insertBefore(host, insertBefore);
   }
   host.style.visibility = 'visible';
-  const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+  const shadow = attachClosedShadow(host);
   if (!shadow.innerHTML) {
     shadow.innerHTML = `
       <style>

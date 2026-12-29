@@ -6,20 +6,18 @@ export const SPA_NAVIGATION_EVENT = 'gp-spa-navigation';
  * Returns an unsubscribe function.
  */
 export function onSpaNavigation(callback: (href: string) => void): () => void {
-  const handleSpaEvent = (event: Event) => {
-    const detail = (event as CustomEvent<{ href?: string }>).detail;
-    callback(detail?.href || window.location.href);
-  };
+  // The SPA event comes from the page's world, so only its timing is used:
+  // the address is always read from `window.location`.
   const handleWindowNav = () => {
     callback(window.location.href);
   };
 
-  window.addEventListener(SPA_NAVIGATION_EVENT, handleSpaEvent);
+  window.addEventListener(SPA_NAVIGATION_EVENT, handleWindowNav);
   window.addEventListener('popstate', handleWindowNav);
   window.addEventListener('hashchange', handleWindowNav);
 
   return () => {
-    window.removeEventListener(SPA_NAVIGATION_EVENT, handleSpaEvent);
+    window.removeEventListener(SPA_NAVIGATION_EVENT, handleWindowNav);
     window.removeEventListener('popstate', handleWindowNav);
     window.removeEventListener('hashchange', handleWindowNav);
   };

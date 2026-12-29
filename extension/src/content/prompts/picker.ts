@@ -1,6 +1,7 @@
 import { Prompt, promptStore } from './store';
 import { PANEL_TITLE_FONT_STACK, PANEL_TITLE_TYPOGRAPHY } from '../ui/typography';
 import { isMobileEnvironment } from '../../shared/env';
+import { attachClosedShadow } from '../dom/shadowRoots';
 
 const PICKER_ID = 'gp-prompt-picker-root';
 
@@ -29,7 +30,8 @@ export class PromptPicker {
   // External toggle buttons (e.g. the sidebar prompt badge) that may open the
   // picker; mousedown on them must not close the picker, and Escape refocuses
   // the trigger that opened it last.
-  private externalTriggers: Set<HTMLElement> = new Set();
+  private externalTriggers: WeakSet<HTMLElement> = new WeakSet();
+  private triggerEvents: WeakSet<Event> = new WeakSet();
   private lastExternalTrigger: HTMLElement | null = null;
 
   // Modal state
@@ -44,7 +46,7 @@ export class PromptPicker {
     this.host.style.pointerEvents = 'none';
     document.body.appendChild(this.host);
 
-    this.shadow = this.host.attachShadow({ mode: 'open' });
+    this.shadow = attachClosedShadow(this.host);
     this.render();
     this.syncTheme();
     this.syncMobile();
@@ -57,12 +59,15 @@ export class PromptPicker {
       if (this.isOpen) {
         const path = e.composedPath();
         const inHost = path.includes(this.host);
-        const inTrigger = Array.from(this.externalTriggers).some((el) => el.isConnected && path.includes(el));
-        if (!inHost && !inTrigger && !(e.target as HTMLElement).closest('[data-gp-prompt-btn]')) {
+        if (!inHost && !(e.target as HTMLElement).closest('[data-gp-prompt-btn]')) {
           // When the editor modal is open, keep the picker behind it alive.
           const modal = this.shadow.querySelector('.modal-overlay');
           if (modal && (modal as HTMLElement).style.display !== 'none') return;
-          this.close();
+          // Decided after the event reached its target: a trigger inside a
+          // closed shadow root is not part of the path seen here.
+          window.setTimeout(() => {
+            if (!this.triggerEvents.has(e)) this.close();
+          }, 0);
         }
       }
     }, true);
@@ -87,7 +92,7 @@ export class PromptPicker {
         if (e.key === 'Tab') {
           const controls = Array.from(modal!.querySelectorAll<HTMLElement>('button:not(:disabled), input, textarea'))
             .filter((el) => el.getBoundingClientRect().height > 0);
-          const active = e.composedPath()[0];
+          const active = this.shadow.activeElement ?? e.target;
           const first = controls[0];
           const last = controls[controls.length - 1];
           if (e.shiftKey && (active === first || !controls.includes(active as HTMLElement))) {
@@ -98,7 +103,8 @@ export class PromptPicker {
         }
         return;
       }
-      const target = e.composedPath()[0] as HTMLElement;
+      // Seen from `document`, the path of a closed shadow root stops at the host.
+      const target = (this.shadow.activeElement ?? e.target) as HTMLElement;
       if (!target.closest('.search-input, .item-insert')) return;
 
       if (e.key === 'ArrowDown') {
@@ -112,7 +118,7 @@ export class PromptPicker {
         return;
       }
       if (e.key === 'Enter') {
-        const active = e.composedPath()[0] as HTMLElement | null;
+        const active = this.shadow.activeElement as HTMLElement | null;
         if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') && !active.classList.contains('search-input')) {
           return;
         }
@@ -152,10 +158,9 @@ export class PromptPicker {
    * mousedown on it does not close the picker before its click toggles it.
    */
   public registerTrigger(element: HTMLElement): void {
-    Array.from(this.externalTriggers).forEach((el) => {
-      if (!el.isConnected) this.externalTriggers.delete(el);
-    });
+    if (this.externalTriggers.has(element)) return;
     this.externalTriggers.add(element);
+    element.addEventListener('mousedown', (event) => this.triggerEvents.add(event));
   }
 
   public open(rect: DOMRect) {

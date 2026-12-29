@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sync settings — Synced Projects for Gemini</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #ffffff;
+        --fg: #1f1f1f;
+        --muted: #5f6368;
+        --border: rgba(60, 64, 67, 0.2);
+        --surface: #f8fafd;
+        --accent: #1a73e8;
+        --on-accent: #ffffff;
+        --success: #188038;
+        --danger: #b3261e;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1e1f20;
+          --fg: #e3e3e3;
+          --muted: #a8abb0;
+          --border: rgba(255, 255, 255, 0.18);
+          --surface: #282a2c;
+          --accent: #8ab4f8;
+          --on-accent: #0b192c;
+          --success: #81c995;
+          --danger: #f28b82;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 24px 16px 48px;
+        font-family: "Google Sans", "Segoe UI", Roboto, Arial, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      main { max-width: 520px; margin: 0 auto; }
+      h1 { margin: 0 0 4px; font-size: 20px; }
+      h2 { margin: 0; font-size: 15px; }
+      section {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin-top: 16px;
+        padding: 18px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+      }
+      section.danger { border-color: var(--danger); }
+      p { margin: 0; }
+      .hint { color: var(--muted); font-size: 12.5px; }
+      label.field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+      label.check { display: flex; align-items: center; gap: 8px; }
+      .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+      .row > input { flex: 1; min-width: 0; }
+      input:not([type="checkbox"]) {
+        width: 100%;
+        height: 42px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+        color: var(--fg);
+        font: inherit;
+        font-size: 16px;
+      }
+      input:disabled { opacity: 0.5; }
+      button {
+        min-height: 40px;
+        padding: 0 18px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+      section.danger button { border-color: var(--danger); color: var(--danger); }
+      .ok { color: var(--success); }
+      .error { color: var(--danger); }
+      [role="status"]:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <main id="gp-settings-page">
+      <h1>Sync settings</h1>
+      <p class="hint">Synced Projects for Gemini. This page belongs to the extension; websites cannot read it.</p>
+
+      <section>
+        <h2>Connection</h2>
+        <label class="field">Server URL
+          <input id="gp-server-url" type="url" placeholder="https://sync.example.com" spellcheck="false" autocomplete="off" />
+        </label>
+        <p id="gp-url-notice" role="status" aria-live="polite"></p>
+        <label class="field" for="gp-api-key">API key</label>
+        <div class="row">
+          <input id="gp-api-key" type="password" placeholder="Paste your API key" spellcheck="false" autocomplete="off" />
+          <button id="gp-toggle-key" type="button">Show</button>
+        </div>
+        <div class="row"><button id="gp-test" type="button">Test connection</button></div>
+        <p id="gp-test-result" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <h2>Encryption</h2>
+        <p id="gp-account" class="hint"></p>
+        <label class="check">
+          <input id="gp-global-passphrase" type="checkbox" />
+          Use the same encryption passphrase for all Google accounts
+        </label>
+        <label class="field" id="gp-passphrase-label" for="gp-passphrase">Master encryption passphrase</label>
+        <div class="row">
+          <input id="gp-passphrase" type="password" placeholder="Enter passphrase" spellcheck="false" autocomplete="off" />
+          <button id="gp-toggle-passphrase" type="button">Show</button>
+        </div>
+        <label class="check">
+          <input id="gp-remember-passphrase" type="checkbox" />
+          Remember passphrase on disk across browser restarts
+        </label>
+        <p class="hint">
+          By default, your passphrase stays in session memory and is cleared when the browser closes.
+          Enable this only on trusted personal devices.
+        </p>
+        <div class="row"><button id="gp-save" class="primary" type="button">Save &amp; sync</button></div>
+        <p id="gp-save-result" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <h2>Backup and restore</h2>
+        <div class="row">
+          <button id="gp-export" type="button">Export data</button>
+          <button id="gp-import" type="button">Import data</button>
+        </div>
+        <p class="hint">
+          The backup contains every Google account's projects, folders, chat assignments and the prompt
+          library. Sync credentials and passphrases are not included. Importing never overwrites account
+          data that already exists here.
+        </p>
+        <p id="gp-io-result" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="danger">
+        <h2>Delete all local data</h2>
+        <p class="hint">
+          Deletes everything this extension stored in the browser: all accounts' projects, folders, chat
+          assignments, the prompt library and sync settings. Data already synced to your server is not
+          touched.
+        </p>
+        <label class="field">Type DELETE ALL to confirm
+          <input id="gp-danger-input" type="text" placeholder="DELETE ALL" spellcheck="false" autocomplete="off" />
+        </label>
+        <div class="row"><button id="gp-wipe" type="button" disabled>Delete all local data</button></div>
+        <p id="gp-wipe-result" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+    <script src="settings.js"></script>
+  </body>
+</html>

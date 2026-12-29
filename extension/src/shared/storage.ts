@@ -27,6 +27,7 @@ import { normalizeChatIndex, parseWorkspace } from './schemas';
 import { applySyncMetaUpdate, normalizeSyncMeta } from './syncMeta';
 import { normalizeServerUrl } from './serverOrigin';
 import { requestCancelPendingPush } from './syncClient';
+import { emit, on } from './eventBus';
 import { getRawIdentifierForHash, normalizeCanonicalChatUrl } from './account';
 import { isLocalVaultEnvelope, openWorkspaceEnvelope, sealWorkspaceEnvelope, VaultLockedError, type VaultMeta } from './vault';
 
@@ -349,9 +350,7 @@ const vaultLockedNotified = new Set<string>();
 function notifyVaultLocked(accountHash: string): void {
   if (vaultLockedNotified.has(accountHash)) return;
   vaultLockedNotified.add(accountHash);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('gemini-workspace:vault-locked', { detail: { accountId: accountHash } }));
-  }
+  emit('gemini-workspace:vault-locked', { accountId: accountHash });
 }
 
 /**
@@ -860,9 +859,7 @@ export async function saveFeatureSettings(settings: FeatureSettings): Promise<vo
   };
   await storageLocalSet({ [FEATURE_SETTINGS_KEY]: normalized });
   setDebugLoggingEnabled(normalized.debugLogging);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(FEATURE_SETTINGS_CHANGED_EVENT, { detail: normalized }));
-  }
+  emit(FEATURE_SETTINGS_CHANGED_EVENT, normalized);
 }
 
 /* ------------------------------------------------------------------ *
@@ -906,8 +903,7 @@ export async function initDebugLoggingFlag(): Promise<void> {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener(FEATURE_SETTINGS_CHANGED_EVENT, (event) => {
-    const detail = (event as CustomEvent).detail as Partial<FeatureSettings> | undefined;
+  on(FEATURE_SETTINGS_CHANGED_EVENT, (detail) => {
     setDebugLoggingEnabled(detail?.debugLogging === true);
   });
 }

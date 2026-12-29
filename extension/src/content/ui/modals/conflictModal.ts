@@ -1,3 +1,4 @@
+import { ensureOverlayHost } from '../../dom/anchors';
 import type { SyncResolution, SyncConflictDetail, WorkspacePayload } from '../../../shared/types';
 import { isMobileEnvironment } from '../../../shared/env';
 
@@ -298,7 +299,9 @@ export function openConflictModal(
   onResolve: (choice: SyncResolution) => void
 ): void {
   activeConflictCleanup?.();
-  document.getElementById(ROOT_ID)?.remove();
+  // Inside the closed overlay: the dialog shows workspace data.
+  const container = ensureOverlayHost().shadow;
+  container.getElementById(ROOT_ID)?.remove();
 
   const { localState, remoteState } = detail;
   const newestIsRemote = remoteState.updatedAt > localState.updatedAt;
@@ -307,9 +310,11 @@ export function openConflictModal(
   const root = document.createElement('div');
   root.id = ROOT_ID;
   root.className = 'gp-sync-conflict-root';
+  // The overlay layer itself ignores the pointer.
+  root.style.pointerEvents = 'auto';
   if (isMobileEnvironment()) root.classList.add('gp-mobile');
   root.innerHTML = `<style>${STYLE}</style>${buildMarkup(newestIsRemote, localState, remoteState)}`;
-  document.body.appendChild(root);
+  container.appendChild(root);
 
   const backdrop = root.querySelector<HTMLElement>('[data-gp-sync-backdrop]')!;
 

@@ -14,6 +14,8 @@ import type {
   SyncMetaUpdateResult,
   SyncOpenPermissionPageMessage,
   SyncOpenPermissionPageResult,
+  SyncOpenSettingsPageMessage,
+  TabMessage,
   SyncPermissionResult,
   SyncPullMessage,
   SyncPushMessage,
@@ -35,7 +37,7 @@ import {
   storageSessionSet,
   webext
 } from './shared/webext';
-import { hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
+import { checkServerUrl, hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
 import { applySyncMetaUpdate, normalizeSyncMeta } from './shared/syncMeta';
 
 /**
@@ -126,31 +128,29 @@ function isSyncMetaUpdateMessage(message: unknown): message is SyncMetaUpdateMes
   return (message as { action?: unknown }).action === 'SYNC_META_UPDATE';
 }
 
-function getExtensionOrigin(): string | null {
-  try {
-    const url = webext.runtime?.getURL?.('');
-    return url ? new URL(url).origin : null;
-  } catch {
-    return null;
-  }
-}
+/** Messages only the extension's own pages send. */
+const OWN_PAGE_ACTIONS = new Set([
+  'SYNC_SESSION_CLEAR',
+  'SYNC_CHECK_PERMISSION',
+  'SYNC_OPEN_PERMISSION_PAGE',
+  'SYNC_DATA_WIPED'
+]);
 
-function isAuthorizedSender(sender: chrome.runtime.MessageSender): boolean {
+function isAuthorizedSender(sender: chrome.runtime.MessageSender, message: unknown): boolean {
   const ownId = webext.runtime?.id;
-  if (!ownId || sender.id !== ownId) {
+  if (!ownId || sender.id !== ownId || !sender.url) {
     return false;
   }
-  if (!sender.url) {
+  // Compared as a prefix: `new URL().origin` is not defined for every extension scheme.
+  const ownBase = webext.runtime?.getURL?.('');
+  if (ownBase && sender.url.startsWith(ownBase)) {
     return true;
   }
-  if (sender.url.startsWith('https://gemini.google.com/')) {
-    return true;
+  const action = (message as { action?: unknown } | null)?.action;
+  if (typeof action === 'string' && OWN_PAGE_ACTIONS.has(action)) {
+    return false;
   }
-  const extOrigin = getExtensionOrigin();
-  if (extOrigin && sender.url.startsWith(`${extOrigin}/`)) {
-    return true;
-  }
-  return false;
+  return sender.url.startsWith('https://gemini.google.com/');
 }
 
 function parseHttpOrigin(serverUrl: string): string | null {
@@ -246,6 +246,14 @@ function mapHttpErrorResponse(response: Response): SyncHandlerResponse {
   return { success: false, error: 'network_error', status, message: `Unexpected HTTP status (${status}).` };
 }
 
+/** Refuses plain http:// to hosts outside the local network. */
+function insecureUrlFailure(serverUrl: string): SyncHandlerFailure | null {
+  const check = checkServerUrl(serverUrl);
+  return !check.ok && check.reason === 'insecure'
+    ? { success: false, error: 'insecure_url', message: check.message }
+    : null;
+}
+
 function permissionDeniedResponse(): SyncHandlerFailure {
   return {
     success: false,
@@ -306,6 +314,8 @@ async function handleSyncPull(
   if (!target) {
     return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
   }
+  const insecure = insecureUrlFailure(serverUrl);
+  if (insecure) return insecure;
   const denied = await checkHostPermission(target.origin);
   if (denied) return denied;
 
@@ -401,6 +411,8 @@ async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResp
   if (!target) {
     return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
   }
+  const insecure = insecureUrlFailure(serverUrl);
+  if (insecure) return insecure;
   const denied = await checkHostPermission(target.origin);
   if (denied) return denied;
 
@@ -495,7 +507,8 @@ function shouldClearPersistedPush(response: SyncHandlerResponse): boolean {
     response.error === 'conflict' ||
     response.error === 'payload_too_large' ||
     response.error === 'permission_denied' ||
-    response.error === 'permission_pattern_rejected'
+    response.error === 'permission_pattern_rejected' ||
+    response.error === 'insecure_url'
   );
 }
 
@@ -701,6 +714,9 @@ async function handleEnqueuePush(message: SyncEnqueuePushMessage): Promise<SyncH
     return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
   }
 
+  const insecure = insecureUrlFailure(message.serverUrl);
+  if (insecure) return insecure;
+
   const inFlightVersion = inFlightPushVersions.get(message.accountId);
   if (inFlightVersion !== undefined && message.data.version < inFlightVersion) {
     return { success: true, superseded: true, data: { version: inFlightVersion } };
@@ -876,6 +892,36 @@ async function handleOpenPermissionPage(
   return { opened: false, error: 'Unable to open permission page.' };
 }
 
+async function handleOpenSettingsPage(
+  message: SyncOpenSettingsPageMessage
+): Promise<SyncOpenPermissionPageResult> {
+  const { accountId } = message;
+  if (accountId !== undefined && (typeof accountId !== 'string' || !ACCOUNT_ID_RE.test(accountId))) {
+    return { opened: false, error: 'Invalid account ID.' };
+  }
+  const getUrl = webext.runtime?.getURL;
+  if (typeof getUrl !== 'function' || typeof webext.tabs?.create !== 'function') {
+    return { opened: false, error: 'Unable to open the settings page.' };
+  }
+  await webext.tabs.create({
+    url: getUrl(`settings.html${accountId ? `?account=${accountId}` : ''}`)
+  });
+  return { opened: true };
+}
+
+/** Passes a message on to the open Gemini tabs, except the one it came from. */
+async function relayToGeminiTabs(message: TabMessage, exceptTabId?: number): Promise<void> {
+  const tabs = webext.tabs;
+  if (!tabs?.query || !tabs.sendMessage) return;
+  const found: Array<{ id?: number }> = await tabs.query({ url: 'https://gemini.google.com/*' });
+  await Promise.all(
+    found
+      .filter((tab) => tab.id !== undefined && tab.id !== exceptTabId)
+      // A tab without a running content script has nobody to answer.
+      .map((tab) => Promise.resolve(tabs.sendMessage!(tab.id, message)).catch(() => undefined))
+  );
+}
+
 /** Resolves browser.permissions from the global API, or null. */
 async function webextPermissions(): Promise<{
   permissions: {
@@ -1000,11 +1046,29 @@ webext.runtime.onMessage.addListener((
       | SyncSessionGetResult
       | SyncSessionWriteResult
       | SyncMetaUpdateResult
+      | { ok: boolean; error?: string }
   ) => void
 ) => {
-  if (!isAuthorizedSender(sender)) {
+  if (!isAuthorizedSender(sender, message)) {
     sendResponse({ success: false, error: 'forbidden', message: 'Unauthorized message sender.' });
     return false;
+  }
+
+  if (message?.action === 'SYNC_STATUS_RELAY' || message?.action === 'SYNC_DATA_WIPED') {
+    const forward: TabMessage = message.action === 'SYNC_STATUS_RELAY'
+      ? { action: 'SYNC_STATUS_CHANGED', detail: message.detail }
+      : { action: 'SYNC_DATA_WIPED' };
+    relayToGeminiTabs(forward, sender.tab?.id)
+      .then(() => sendResponse({ ok: true }))
+      .catch((error: Error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (message?.action === 'SYNC_OPEN_SETTINGS_PAGE') {
+    handleOpenSettingsPage(message)
+      .then((result) => sendResponse(result))
+      .catch((error: Error) => sendResponse({ opened: false, error: error.message }));
+    return true;
   }
 
   if (isSessionGetMessage(message)) {

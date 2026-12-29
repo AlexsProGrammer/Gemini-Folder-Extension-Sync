@@ -11,6 +11,7 @@ import type {
   SyncMessage,
   SyncOpenPermissionPageMessage,
   SyncOpenPermissionPageResult,
+  SyncOpenSettingsPageMessage,
   SyncPermissionResult,
   SyncPullMessage,
   SyncPushMessage
@@ -126,6 +127,23 @@ export async function openServerHostPermissionPage(serverUrl: string): Promise<S
       action: 'SYNC_OPEN_PERMISSION_PAGE',
       origin
     };
+    const result = await runtimeSendMessage<SyncOpenPermissionPageResult | null>(message);
+    if (result && typeof result === 'object' && 'opened' in result) {
+      return result;
+    }
+    return { opened: false, error: 'Background worker returned an invalid response.' };
+  } catch (error) {
+    return { opened: false, error: errorMessage(error) };
+  }
+}
+
+/** Opens the extension's own settings page for the given account. */
+export async function openSyncSettingsPage(accountId: string): Promise<SyncOpenPermissionPageResult> {
+  const message: SyncOpenSettingsPageMessage = {
+    action: 'SYNC_OPEN_SETTINGS_PAGE',
+    ...(accountId ? { accountId } : {})
+  };
+  try {
     const result = await runtimeSendMessage<SyncOpenPermissionPageResult | null>(message);
     if (result && typeof result === 'object' && 'opened' in result) {
       return result;

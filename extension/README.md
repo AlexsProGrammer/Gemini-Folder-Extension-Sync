@@ -40,8 +40,9 @@ Optional, self-hosted, zero-knowledge sync of your entire workspace across devic
 - **Local-first** — every change saves locally immediately; pushes are debounced (750 ms) in the background. Pulls happen automatically on window focus and on network reconnect. When the server is unreachable, the sidebar keeps rendering the locally saved folders/projects (the sync badge reports "offline/error" but your data stays). An empty or reset server state never wipes a populated local workspace — local data is kept and the server is re-seeded from it instead.
 - **Conflict resolution** — when two devices change the same workspace, a modal offers *Use Newest*, *Merge Both*, *Keep This Device*, or *Keep Other Device*. A 10-second countdown auto-resolves with "Use Newest" and pauses while you hover.
 - **Sync status badge** — a live pill in the panel header shows Synced / Syncing / Offline / Conflict / Error / Unconfigured; click it to open settings.
-- **Header badges** — the panel header carries three pills: **Prompts** (opens the prompt library with a live count of saved prompts), **Config** (sync settings) and **Settings** (backup/restore and local-data wipe).
-- **Settings** — server URL, API key, a Test Connection button (distinguishes unreachable server vs. invalid key), and a global-or-per-account passphrase switcher with masked inputs and reveal toggles.
+- **Header badges** — the panel header carries **Prompts** (opens the prompt library with a live count of saved prompts), **Sync now**, and **Settings** (feature switches, sync status and **Open sync settings**).
+- **Sync settings page** — an extension page (also reachable through the browser's extension options) with backup/restore, local-data wipe, server URL, API key, a Test Connection button (distinguishes unreachable server vs. invalid key), and a global-or-per-account passphrase switcher with masked inputs and reveal toggles.
+- **Page isolation** — the Gemini website cannot read the API key or passphrase, and the extension's UI sits in closed shadow roots. Plain `http://` servers are accepted on the local network only.
 - **No telemetry** — network requests go only to the server URL you configure. No external CDNs, fonts, or trackers are ever contacted.
 
 To use sync you need a backend; see the repository root README and `backend/README.md` for a one-command Docker setup. Without a backend the extension works exactly as before, fully locally.
@@ -61,7 +62,7 @@ On touch-first devices the UI automatically adapts (detected via UA, touch and p
 - Project/folder/chat action buttons are **always visible** instead of hover-revealed.
 - Larger touch targets: 40px rows, 36px row actions, 44px menu items, 32px header badges.
 - Create/edit, project-details and picker dialogs render as **full-width scrollable sheets**; the icon grid wraps to 5 columns per row.
-- The **Sync settings** and **conflict resolution** dialogs become full-width bottom-sheet-like dialogs with 16px inputs (no focus zoom) and safe-area padding; conflict countdown also pauses on touch.
+- The **Settings** and **conflict resolution** dialogs become full-width bottom-sheet-like dialogs with 16px inputs (no focus zoom) and safe-area padding; conflict countdown also pauses on touch.
 - The **Project Workspace drawer** goes edge-to-edge with safe-area padding.
 - Toasts are bottom-centered and respect `env(safe-area-inset-bottom)`.
 - Sync is mobile-robust: pulls resume on `visibilitychange`/`pageshow` (not just window focus), and pending debounced pushes are flushed immediately when the tab is hidden or unloaded so app switching never loses edits.
@@ -116,6 +117,11 @@ For local testing, build first and load the folder containing the generated `man
 The Prompt Library uses the color roles, typography scale, and form structure from the [MCP Apps for Claude UI kit](https://www.figma.com/community/file/1597641111449594397/mcp-apps-for-claude): 14px body text, 40px inputs, 36px buttons, and 16px textarea padding. Forms use the Primary surface with separate container, control, and secondary-button border strengths. Fonts use system fallbacks when Google Sans Flex or JetBrains Mono is unavailable; no font files are bundled. Peer headings in the library, prompt editors, and project dialogs share the same 24px sans-serif type with weight 600. The unified sans headings and 28px panel, 16px row, and 12px control corners are project adaptations rather than the kit's default desktop component specifications.
 
 ## Current Version
+
+### v2.2.5 — Page Isolation
+- Sync settings, backups and data removal moved to the extension's own page.
+- Internal events are private and the UI uses closed shadow roots.
+- Public `http://` servers are refused; use `https://`.
 
 ### v2.2.4 — Sync Reliability
 

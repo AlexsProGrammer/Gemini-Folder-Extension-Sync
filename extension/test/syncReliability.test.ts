@@ -57,7 +57,7 @@ beforeAll(async () => {
   Object.assign(chrome, { permissions: { contains: async () => true, request: async () => true } });
   await import('../src/background');
   toBackground = (message) =>
-    new Promise((resolve) => listener(message, { id: 'test-extension' }, resolve));
+    new Promise((resolve) => listener(message, { id: 'test-extension', url: 'https://gemini.google.com/app' }, resolve));
 });
 
 const settings = (serverUrl: string): SyncSettings => ({

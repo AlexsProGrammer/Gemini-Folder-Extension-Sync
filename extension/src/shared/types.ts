@@ -283,7 +283,38 @@ export type SyncMessage =
   | SyncOpenPermissionPageMessage
   | SyncSessionGetMessage
   | SyncSessionSetMessage
-  | SyncSessionClearMessage;
+  | SyncSessionClearMessage
+  | SyncStatusRelayMessage
+  | SyncOpenSettingsPageMessage
+  | SyncDataWipedMessage;
+
+/** A tab reports a status change; the background script passes it to the other tabs. */
+export interface SyncStatusRelayMessage {
+  action: 'SYNC_STATUS_RELAY';
+  detail: SyncStatusDetail;
+}
+
+/** Ask the background worker to open the extension's sync settings page. */
+export interface SyncOpenSettingsPageMessage {
+  action: 'SYNC_OPEN_SETTINGS_PAGE';
+  /** Account hash of the tab that asks, if known. */
+  accountId?: string;
+}
+
+/** The settings page deleted all local data; open Gemini tabs must reload. */
+export interface SyncDataWipedMessage {
+  action: 'SYNC_DATA_WIPED';
+}
+
+/** What the background script sends to Gemini tabs. */
+export type TabMessage =
+  | { action: 'SYNC_STATUS_CHANGED'; detail: SyncStatusDetail }
+  | { action: 'SYNC_DATA_WIPED' };
+
+export interface AccountChangeDetail {
+  previousHash: string | null;
+  newHash: string;
+}
 
 /** Ask the background worker (which owns the permissions API) whether host access is already granted for an origin. */
 export interface SyncCheckPermissionMessage {
@@ -312,6 +343,7 @@ export type SyncErrorKind =
   | 'conflict'
   | 'permission_denied'
   | 'permission_pattern_rejected'
+  | 'insecure_url'
   | 'rate_limited'
   | 'payload_too_large'
   | 'server_error'

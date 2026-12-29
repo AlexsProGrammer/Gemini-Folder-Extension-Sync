@@ -1,11 +1,13 @@
 import { ChatRef, Project, ProjectIcon, RuntimeState, SyncConflictDetail, SyncStatus, WorkspacePayload } from '../../shared/types';
 import { sanitizeGeminiUrl } from '../../shared/schemas';
-import { resolveAccountRawIdentifier, withActiveAccountScope } from '../../shared/account';
+import { withActiveAccountScope } from '../../shared/account';
 import { isMobileEnvironment } from '../../shared/env';
 import { getActiveAccountHash } from '../accountWatcher';
 import { getConversationId } from '../dom/anchors';
 import { getSyncMeta, getWorkspace, getSyncConfig, updateProjectMetadata } from '../../shared/storage';
 import { SYNC_CONFLICT_EVENT, syncEngine } from '../../shared/syncEngine';
+import { on } from '../../shared/eventBus';
+import { trackEventsInside } from '../dom/shadowRoots';
 import {
   ICON_OPTIONS,
   COLOR_OPTIONS,
@@ -43,15 +45,9 @@ function openConflictResolutionModal(accountId: string, conflict: SyncConflictDe
 function ensureSyncConflictListener(): void {
   if (syncConflictListenerAttached) return;
   syncConflictListenerAttached = true;
-  window.addEventListener(SYNC_CONFLICT_EVENT, (event) => {
-    const detail = (event as CustomEvent).detail as
-      | { accountId?: string; localState?: unknown; remoteState?: unknown }
-      | undefined;
-    if (!detail || !detail.localState || !detail.remoteState) return;
-    openConflictResolutionModal(detail.accountId ?? '', {
-      localState: detail.localState as WorkspacePayload,
-      remoteState: detail.remoteState as WorkspacePayload
-    });
+  on(SYNC_CONFLICT_EVENT, ({ accountId }) => {
+    const conflict = syncEngine.getUnresolvedConflict(accountId);
+    if (conflict) openConflictResolutionModal(accountId, conflict);
   });
 }
 
@@ -172,8 +168,7 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         return;
       }
     }
-    const activeAccountLabel = resolveAccountRawIdentifier();
-    openSettingsModal(activeAccountId, activeAccountLabel);
+    openSettingsModal(activeAccountId);
   }
 
   const initialAccountHash = getActiveAccountHash();
@@ -429,6 +424,20 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
         }
       }
     }, { capture: true, signal: panelEventsController.signal });
+
+    // Set here: a document listener cannot see rows inside the closed shadow root.
+    panelRoot.addEventListener('dragstart', (event) => {
+      const row = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-gp-chat-id]');
+      const conversationId = row?.dataset.gpChatId;
+      if (!conversationId || !event.dataTransfer) return;
+      try {
+        event.dataTransfer.setData(CHAT_DRAG_MIME, conversationId);
+        event.dataTransfer.setData('text/plain', conversationId);
+        event.dataTransfer.effectAllowed = 'copyMove';
+      } catch {
+        // Some engines restrict dataTransfer writes; the drop handler tolerates it.
+      }
+    }, { signal: panelEventsController.signal });
 
     panelRoot.addEventListener('dragover', (event) => {
       const types = event.dataTransfer?.types;
@@ -2730,14 +2739,13 @@ function createProjectMenu(layer: HTMLElement, signal: AbortSignal) {
     items[index]?.focus();
   });
 
+  const startedInMenu = trackEventsInside(menu, 'click', signal);
   document.addEventListener(
     'click',
     (event) => {
-      // A click originating in the panel is retargeted to the Shadow DOM host
-      // before it reaches document. Ignore the opening click, then use the
-      // composed path so later clicks inside the overlay remain distinguishable.
+      // Ignore the opening click.
       if (performance.now() - openedAt < 50) return;
-      if (!event.composedPath().includes(menu)) {
+      if (!startedInMenu(event)) {
         close();
       }
     },
@@ -2832,11 +2840,12 @@ function createChatMenu(layer: HTMLElement, signal: AbortSignal) {
     }
   });
 
+  const startedInMenu = trackEventsInside(menu, 'click', signal);
   document.addEventListener(
     'click',
     (event) => {
       if (performance.now() - openedAt < 50) return;
-      if (!event.composedPath().includes(menu)) {
+      if (!startedInMenu(event)) {
         close();
       }
     },

@@ -1,13 +1,12 @@
 import { getAccountIdHash, resolveStableAccountRawIdentifier } from '../shared/account';
 import { subscribePageChanges } from './dom/pageObserver';
 import { onSpaNavigation } from './dom/spaNavigation';
+import { emit } from '../shared/eventBus';
+import type { AccountChangeDetail } from '../shared/types';
+
+export type { AccountChangeDetail };
 
 export const ACCOUNT_CHANGED_EVENT = 'gemini-workspace:account-changed';
-
-export interface AccountChangeDetail {
-  previousHash: string | null;
-  newHash: string;
-}
 
 const REEVALUATE_DELAY_MS = 500;
 const PROFILE_OBSERVER_TIMEOUT_MS = 15_000;
@@ -24,11 +23,7 @@ export function getActiveAccountHash(): string | null {
 }
 
 function dispatchAccountChanged(previousHash: string | null, newHash: string): void {
-  window.dispatchEvent(
-    new CustomEvent<AccountChangeDetail>(ACCOUNT_CHANGED_EVENT, {
-      detail: { previousHash, newHash }
-    })
-  );
+  emit(ACCOUNT_CHANGED_EVENT, { previousHash, newHash });
 }
 
 function stopProfileObserver(): void {

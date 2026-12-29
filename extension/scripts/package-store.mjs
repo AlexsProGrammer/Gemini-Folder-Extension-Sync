@@ -26,7 +26,7 @@ const unpacked = resolve(output, 'unpacked');
 const archive = resolve(output, `gemini-projects-${manifest.version}-webstore-${stamp}.zip`);
 
 // Package only manifest-referenced resources and dynamic extension pages, excluding source maps and dev files.
-const files = new Set(['manifest.json', 'grant-permission.html', 'grant-permission.js']);
+const files = new Set(['manifest.json', 'grant-permission.html', 'grant-permission.js', 'settings.html', 'settings.js']);
 if (manifest.background?.service_worker) files.add(manifest.background.service_worker);
 for (const script of manifest.background?.scripts ?? []) files.add(script);
 for (const script of manifest.content_scripts ?? []) {

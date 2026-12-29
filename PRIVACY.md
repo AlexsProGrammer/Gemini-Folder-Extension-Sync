@@ -21,13 +21,13 @@ By default, all data stays exclusively on your device inside browser extension s
 - **Account separation:** Google account identifiers (`/u/0/`, `/u/1/`, etc.) are hashed locally using SHA-256 to isolate workspaces. Raw email addresses are never stored or transmitted.
 - **Settings:** UI preferences and feature toggles (such as system prompt injection mode).
 
-You can inspect, export, import, or permanently delete all local data at any time through the extension's Settings modal or by removing the extension.
+You can inspect, export, import, or permanently delete all local data at any time through the extension's sync settings page or by removing the extension.
 
 ---
 
 ## 2. Optional Self-Hosted Sync
 
-Multi-device sync is **disabled by default**. It only activates if you explicitly configure your own server URL, API key, and passphrase in the Sync Settings modal.
+Multi-device sync is **disabled by default**. It only activates if you explicitly configure your own server URL, API key, and passphrase on the extension's sync settings page. Unencrypted `http://` is accepted for local network addresses only.
 
 When sync is enabled:
 
@@ -47,7 +47,7 @@ The extension requests only the permissions required for its features:
 
 - **`storage`:** Stores workspace data, prompts, and settings locally in the browser (`storage.local`), and holds the optional sync passphrase in memory (`storage.session`) by default.
 - **`https://gemini.google.com/*` (host permission & content scripts):** Renders the projects panel, workspace drawer, and prompt library inside Gemini, inserts system prompts into the composer when triggered, and tracks single-page-app navigation via a lightweight bridge script (`pageBridge.js`).
-- **`https://*/*` and `http://*/*` (optional host permissions):** Not granted automatically. Requested explicitly via user gesture (`grant-permission.html`) only when you configure a self-hosted sync server URL.
+- **`https://*/*` and `http://*/*` (optional host permissions):** Not granted automatically. Requested explicitly via user gesture (on `settings.html`, or `grant-permission.html` as a fallback) only when you configure a self-hosted sync server URL.
 
 No `tabs`, browsing history, cookies, or location permissions are requested.
 
@@ -69,8 +69,8 @@ In accordance with the **Chrome Web Store User Data Policy (Limited Use)**, any 
 - **Data minimization & privacy by design:** No account registration with the developer is required; local-only mode sends zero network requests.
 - **Confidentiality & integrity:** Client-side AES-GCM-256 encryption and SHA-256 account hashing protect data if you enable sync.
 - **User rights (access, portability, erasure):**
-  - *Access & Portability:* Export your full workspace to a file from the extension's Settings modal.
-  - *Erasure:* Delete all local data from the extension's Settings modal (or uninstall the extension). If you use the self-hosted backend, delete your data directly on your server (e.g., the SQLite database file).
+  - *Access & Portability:* Export your full workspace to a file from the extension's sync settings page.
+  - *Erasure:* Delete all local data from the extension's sync settings page (or uninstall the extension). If you use the self-hosted backend, delete your data directly on your server (e.g., the SQLite database file).
 
 ---
 

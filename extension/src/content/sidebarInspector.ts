@@ -1,3 +1,4 @@
+import { on } from '../shared/eventBus';
 import {
   debugAccountIdentity,
   resetStickyAccountIdentities,
@@ -139,8 +140,7 @@ export function installSidebarInspector(): void {
     })
     .catch(() => undefined);
 
-  window.addEventListener(FEATURE_SETTINGS_CHANGED_EVENT, (event) => {
-    const detail = (event as CustomEvent<FeatureSettings | undefined>).detail;
+  on(FEATURE_SETTINGS_CHANGED_EVENT, (detail) => {
     if (detail) {
       setSidebarInspectorEnabled(detail.debugLogging === true);
       return;

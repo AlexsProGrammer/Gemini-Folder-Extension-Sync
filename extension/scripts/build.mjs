@@ -9,6 +9,8 @@ const contentEntry = resolve(rootDir, 'src/content/index.ts');
 const backgroundEntry = resolve(rootDir, 'src/background.ts');
 const grantPermissionEntry = resolve(rootDir, 'src/grantPermission.ts');
 
+const settingsPageEntry = resolve(rootDir, 'src/settingsPage.ts');
+
 const supportedTargets = ['chrome', 'firefox'];
 
 function parseRequestedTargets(argv) {
@@ -95,6 +97,29 @@ async function buildGrantPermission(outDir) {
   });
 }
 
+async function buildSettingsPage(outDir) {
+  await build({
+    configFile: false,
+    root: rootDir,
+    publicDir: false,
+    build: {
+      outDir,
+      emptyOutDir: false,
+      sourcemap: true,
+      rollupOptions: {
+        input: {
+          settings: settingsPageEntry
+        },
+        output: {
+          entryFileNames: 'settings.js',
+          format: 'iife',
+          inlineDynamicImports: true
+        }
+      }
+    }
+  });
+}
+
 async function patchManifestForTarget(manifestPath, target) {
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 
@@ -114,6 +139,7 @@ async function buildTarget(target) {
   await buildContent(target, outDir);
   await buildBackground(outDir);
   await buildGrantPermission(outDir);
+  await buildSettingsPage(outDir);
   await patchManifestForTarget(resolve(rootDir, outDir, 'manifest.json'), target);
 
   console.log(`[build] target=${target} -> ${outDir}`);

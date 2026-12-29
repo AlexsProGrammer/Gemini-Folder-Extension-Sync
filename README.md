@@ -66,7 +66,7 @@ Full step-by-step setup — Docker, Nginx, API keys and the `.env` file — live
 - **Hierarchical projects** — nested subfolders (up to 3 levels, capped indentation), collapse state that persists per account, drag-and-drop chats into any folder, and **Move to…** reparenting.
 - **Project Workspace drawer** — per-project **System Prompts** and freeform **Notes**, debounced autosave, encrypted sync. Injection is configurable: **auto** (prepended into the composer of every new chat in the project) and/or a manual **"Add instructions" button** next to the prompt-library button in the chat window.
 - **Multi API keys** — the backend supports one bearer key per person, each bound to a fixed set of account hashes (or all accounts), validated in constant time; keys are generated with `openssl rand -base64 32`.
-- **Import / Export** — the settings modal can export the full multi-account schema (projects, folders, prompts, sync settings) to a file and import it again; importing never overwrites account data that already exists on the device.
+- **Import / Export** — the sync settings page can export the full multi-account schema (projects, folders, prompts, sync settings) to a file and import it again; importing never overwrites account data that already exists on the device.
 - **Conflict resolution modal** — a 4-way resolver (Use Newest / Merge Both / Keep This Device / Keep Other Device) with a 10-second countdown that auto-resolves with "Use Newest" and pauses while you hover.
 - **Sync status badge** — live pill in the panel header: Synced / Syncing / Offline / Conflict / Error / Unconfigured.
 - **Cross-browser MV3** — one manifest source, dual builds for Chromium (`service_worker`) and Firefox/Zen (`background scripts` + `browser_specific_settings`).
@@ -114,11 +114,11 @@ On touch devices the extension automatically switches to a mobile-tuned UI (dete
 
 ### Connecting the Extension to the Backend
 
-1. Open Gemini, click the sync badge (pill) in the projects panel header.
-2. Enter your server URL (e.g. `https://sync.example.com`) and **your personal API key** (`API_KEY_<NAME>` from `backend/.env`).
+1. Open Gemini, click the settings badge (pill) in the projects panel header, then **Open sync settings**. This opens the extension's own page, which the Gemini website cannot read.
+2. Enter your server URL (e.g. `https://sync.example.com`; plain `http://` works for local network addresses only) and **your personal API key** (`API_KEY_<NAME>` from `backend/.env`).
 3. Click **Test Connection** to verify reachability and authentication.
 4. Set a passphrase (global, or per-account) — this is your encryption key and is **never** sent anywhere. Losing it means losing access to synced data.
-5. Hit save; the workspace pushes immediately. A refresh badge ("Sync now") next to the status pill triggers an immediate push/pull on demand.
+5. Hit save; open Gemini tabs sync without a reload. A refresh badge ("Sync now") next to the status pill triggers an immediate push/pull on demand.
 
 ### Multi API Keys
 
@@ -133,7 +133,7 @@ API_KEY_BOB_ACCOUNTS=*
 
 - Generate every secret with `openssl rand -base64 32`.
 - Every named key **must** have its `_ACCOUNTS` binding or the backend refuses to start (fail-closed).
-- Each person enters only their own key in the extension's Sync Settings — so one person's key can never touch another person's workspace, even though all data lives in the same SQLite file.
+- Each person enters only their own key on the extension's sync settings page — so one person's key can never touch another person's workspace, even though all data lives in the same SQLite file.
 - The legacy single `API_KEY` (allowed on all accounts) keeps working; remove it once everyone has a named key.
 
 Details and the full key registry behavior: [`backend/README.md`](backend/README.md).

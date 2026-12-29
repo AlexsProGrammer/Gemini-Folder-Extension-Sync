@@ -30,7 +30,7 @@ if (!(Test-Path $manifestPath)) {
 }
 
 Write-Host "[4/5] Validating Firefox manifest and extension pages..."
-foreach ($requiredFile in @("grant-permission.html", "grant-permission.js")) {
+foreach ($requiredFile in @("grant-permission.html", "grant-permission.js", "settings.html", "settings.js")) {
   if (!(Test-Path (Join-Path $unpackedDir $requiredFile))) {
     throw "$requiredFile not found in $unpackedDir"
   }

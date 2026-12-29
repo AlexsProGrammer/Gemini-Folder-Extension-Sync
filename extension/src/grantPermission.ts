@@ -1,12 +1,6 @@
 import { errorMessage, permissionsContains } from './shared/webext';
 import { hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
-
-type PermissionsRequestFn = (perms: { origins: string[] }) => Promise<boolean> | void;
-
-const globalApi = globalThis as typeof globalThis & {
-  browser?: { permissions?: { request?: PermissionsRequestFn }; runtime?: { lastError?: { message?: string } } };
-  chrome?: { permissions?: { request?: PermissionsRequestFn }; runtime?: { lastError?: { message?: string } } };
-};
+import { requestOriginPermissionSync } from './shared/permissionRequest';
 
 function parseTargetOrigin(): string | null {
   try {
@@ -19,43 +13,6 @@ function parseTargetOrigin(): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Calls `permissions.request` synchronously inside the user-gesture handler
- * without any intervening `await`, preserving user activation in both
- * Firefox and Chrome MV3.
- */
-function requestOriginPermissionSync(originPattern: string): Promise<boolean> {
-  const api = globalApi.browser ?? globalApi.chrome;
-  const permissions = api?.permissions;
-  if (!permissions || typeof permissions.request !== 'function') {
-    return Promise.reject(new Error('Permissions API is not available in this context.'));
-  }
-
-  try {
-    const maybePromise = permissions.request({ origins: [originPattern] });
-    if (maybePromise && typeof (maybePromise as Promise<boolean>).then === 'function') {
-      return maybePromise as Promise<boolean>;
-    }
-  } catch {
-    // Fall through to callback form for Chrome MV3 if needed.
-  }
-
-  return new Promise<boolean>((resolve, reject) => {
-    const fn = permissions.request as unknown as (
-      perms: { origins: string[] },
-      cb: (granted: boolean) => void
-    ) => void;
-    fn({ origins: [originPattern] }, (granted: boolean) => {
-      const runtimeError = globalApi.chrome?.runtime?.lastError;
-      if (runtimeError) {
-        reject(new Error(runtimeError.message || 'Permission request failed.'));
-        return;
-      }
-      resolve(Boolean(granted));
-    });
-  });
 }
 
 function init(): void {
@@ -77,7 +34,7 @@ function init(): void {
   const origin = parseTargetOrigin();
   if (!origin || !originEl || !grantBtn) {
     if (originEl) originEl.textContent = 'Invalid or missing server origin.';
-    setStatus('Open this page from the Sync Settings modal in Gemini.', 'error');
+    setStatus('Open this page from the extension\'s sync settings page.', 'error');
     return;
   }
 

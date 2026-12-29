@@ -29,6 +29,8 @@ type WebextApi = {
   };
   tabs?: {
     create?: AnyFn;
+    query?: AnyFn;
+    sendMessage?: AnyFn;
   };
   windows?: {
     create?: AnyFn;

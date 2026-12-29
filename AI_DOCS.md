@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.4 (Extension) / 0.2.3 (Backend)
+Version: 2.2.5 (Extension) / 0.2.4 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -51,7 +51,7 @@ Version: 2.2.4 (Extension) / 0.2.3 (Backend)
 
 | Key | Shape | Owned by | Notes |
 | --- | --- | --- | --- |
-| `gp_feature_settings` | `{ autoApplyProjectInstructions: boolean, showInstructionsButton: boolean, debugLogging: boolean }` | shared (`src/shared/storage.ts`) read/written by the settings modal | Defaults: auto `true`, button `false`, debug `false`. Changes dispatch `gemini-projects:feature-settings-changed` (`CustomEvent` with the normalized settings as `detail`). |
+| `gp_feature_settings` | `{ autoApplyProjectInstructions: boolean, showInstructionsButton: boolean, debugLogging: boolean }` | shared (`src/shared/storage.ts`) read/written by the settings modal | Defaults: auto `true`, button `false`, debug `false`. Changes emit `gemini-projects:feature-settings-changed` on the private event bus (normalized settings as `detail`). |
 
 - `autoApplyProjectInstructions` — auto-prepend the project's system prompt & notes into the composer.
 - `showInstructionsButton` — show the manual "Add instructions" header button in project chats (`configureInstructionsButton` / `setInstructionsButtonVisible`).
@@ -64,7 +64,7 @@ Version: 2.2.4 (Extension) / 0.2.3 (Backend)
 ## Mobile environment detection (2.0.8)
 
 - `src/shared/env.ts` exports `isMobileEnvironment()` / `isMobileLayout()` / `hasTouchInput()`; true only for touch-first devices (UA mobile + coarse pointer, or coarse pointer + touch + ≤720px viewport).
-- The panel and overlay shadow hosts receive a `.gp-mobile` class (toggled in `projectsPanel.attachThemeObserver`, together with `.dark`); all mobile CSS in the panel/overlay/drawer is keyed on `:host(.gp-mobile)`. The page-level settings/conflict modals add a `gp-mobile` class on their root element instead.
+- The panel and overlay shadow hosts receive a `.gp-mobile` class (toggled in `projectsPanel.attachThemeObserver`, together with `.dark`); all mobile CSS in the panel/overlay/drawer is keyed on `:host(.gp-mobile)`. The settings/conflict modals add a `gp-mobile` class on their root element instead.
 - `syncEngine.flushPendingPushes()` runs all pending debounced pushes immediately; called from the content script on `visibilitychange → hidden` and `pagehide`.
 
 ## External calls
@@ -78,7 +78,17 @@ Version: 2.2.4 (Extension) / 0.2.3 (Backend)
 - **Pre-encryption compression:** `encryptWorkspace()` compresses UTF-8 JSON with `CompressionStream('gzip')` (when available) before AES-GCM-256 encryption; `decryptWorkspace()` supports both gzip-compressed and legacy uncompressed payloads.
 - **URL & DOM sanitization:** `sanitizeGeminiUrl()` (`src/shared/schemas.ts`) restricts `chat.lastUrl` and navigation targets to relative `/...` paths or `https://gemini.google.com` origins. Synced `chat.lastUrl` is normalized to `/app/<id>` without `/u/<n>/` prefixes; `withActiveAccountScope()` re-applies the active `/u/<n>/` prefix at render/navigation time.
 - **SPA navigation bridge:** `public/pageBridge.js` (`world: "MAIN"`, `document_start`) wraps `history.pushState`/`replaceState` and dispatches `gp-spa-navigation` (`CustomEvent<{ href }>`), consumed via `onSpaNavigation()` (`src/content/dom/spaNavigation.ts`).
-- **Host permission grant flow:** `grant-permission.html` (`src/grantPermission.ts`) requests optional host permissions synchronously on button click to preserve user-gesture activation in Chrome & Firefox MV3.
+- **Host permission grant flow:** `grant-permission.html` (`src/grantPermission.ts`) is the fallback that requests optional host permissions synchronously on button click to preserve user-gesture activation in Chrome & Firefox MV3.
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
 - **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+
+## Page isolation (2.2.5 / 0.2.4)
+
+- **Private events:** `src/shared/eventBus.ts` exports `bus` (`EventTarget`), `emit(name, detail)` and `on(name, handler)`. Names: `gemini-workspace:sync-status`, `:sync-conflict` (`{ accountId }` only; data via `syncEngine.getUnresolvedConflict()`), `:workspace-updated`, `:account-changed`, `:vault-locked`, `gemini-projects:feature-settings-changed`. None are dispatched on `window`.
+- `gp-spa-navigation` stays on `window`; its `detail` is ignored and `window.location.href` is read.
+- **Closed shadow roots:** `src/content/dom/shadowRoots.ts` (`attachClosedShadow`, `getClosedShadow`, `findOwnHost`, `trackEventsInside`). Document listeners see only the host in `composedPath()`. Conflict and settings modals mount in the overlay root.
+- **Settings page:** `settings.html?account=<64 hex>` (`src/settingsPage.ts`, also `options_ui` with `open_in_tab`). Owns server URL, API key, passphrase, connection test, permission request, export/import and data wipe.
+- **Messages:** `SYNC_OPEN_SETTINGS_PAGE { accountId? }` → `{ opened, error? }`; `SYNC_STATUS_RELAY { detail }` → other Gemini tabs receive `SYNC_STATUS_CHANGED { detail }`; `SYNC_DATA_WIPED` → Gemini tabs receive it and reload. Replaces `BroadcastChannel('gp-sync-coord')`.
+- **Sender check:** own extension ID and `sender.url` required (Gemini or own page). `SYNC_SESSION_CLEAR`, `SYNC_CHECK_PERMISSION`, `SYNC_OPEN_PERMISSION_PAGE`, `SYNC_DATA_WIPED`: own pages only.
+- **`http://` rule:** `checkServerUrl()` (`src/shared/serverOrigin.ts`) allows it for `localhost`, `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `*.local`, `::1`, `fc00::/7`, `fe80::/10`. Otherwise pull, push and enqueue return error kind `insecure_url`, which pauses the account.

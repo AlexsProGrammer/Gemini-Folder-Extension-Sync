@@ -8,6 +8,7 @@ import {
 } from '../../shared/storage';
 import { PromptTemplate, TagMeta, WorkspacePayload } from '../../shared/types';
 import { webext, storageLocalGet, storageLocalSet } from '../../shared/webext';
+import { on } from '../../shared/eventBus';
 import { ACCOUNT_CHANGED_EVENT, getActiveAccountHash, resolveActiveAccountHash } from '../accountWatcher';
 
 function uuidv4() {
@@ -238,7 +239,7 @@ class PromptStore {
             }
         });
         // Re-partition the library when the active Google account changes.
-        window.addEventListener(ACCOUNT_CHANGED_EVENT, () => {
+        on(ACCOUNT_CHANGED_EVENT, () => {
             this.accountHash = null;
             this.accountHashPromise = null;
             this.cache = null;
