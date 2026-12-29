@@ -1,6 +1,6 @@
 # Privacy Policy — Synced Projects for Gemini
 
-**Last updated:** December 29, 2026  
+**Last updated:** December 30, 2026  
 **Extension:** Synced Projects for Gemini (Chrome, Edge, Brave, Firefox, Zen)  
 **Source code:** https://github.com/AlexsProGrammer/Gemini-Folder-Extension-Sync
 
@@ -24,7 +24,7 @@ By default, all data stays exclusively on your device inside browser extension s
 - **Settings:** UI preferences and feature toggles (such as system prompt injection mode).
 - **Sync history:** To merge changes, the extension keeps the IDs and modification times of the last synced items, your tag names and colors, and up to three encrypted copies of the workspace from before conflict decisions. Deleted items leave their ID and deletion time in the synced workspace for 90 days.
 
-You can inspect, export, import, or permanently delete all local data at any time through the extension's sync settings page or by removing the extension.
+You can inspect, export, import, or permanently delete all local data at any time through the extension's sync settings page or by removing the extension. Backup files can be **encrypted** with a passphrase (PBKDF2-SHA256, 600,000 iterations, AES-GCM-256) or **readable**. A readable file contains all notes, prompts and chat titles as plain text.
 
 ---
 

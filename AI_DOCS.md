@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.7 (Extension) / 0.2.6 (Backend)
+Version: 2.2.8 (Extension) / 0.2.7 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -87,6 +87,14 @@ Version: 2.2.7 (Extension) / 0.2.6 (Backend)
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
 - **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+
+## Encryption formats and backups (2.2.8 / 0.2.7)
+
+- **Old format** (written for server data): `ciphertext` = Base64 AES-GCM-256 output. Key: PBKDF2-SHA256, 310,000 rounds, salt = UTF-8 bytes of the account hash.
+- **`GPS2` format** (read since 2.2.8; written for backup files): Base64 of `"GPS2"` (4 bytes) | rounds (uint32 big endian) | salt (16 bytes) | AES-GCM data. `iv` stays a separate field. Writers use 600,000 rounds; readers reject values outside 100,000–5,000,000 and try the old format when `GPS2` data cannot be opened.
+- **Keys:** `SyncKey` (`src/shared/crypto.ts`) holds a non-extractable PBKDF2 key and caches one AES key per salt + rounds. The local vault is unchanged.
+- **Passphrases:** new ones need 12 characters; one already stored, or one that opens the server data, is accepted as it is.
+- **Encrypted backup file:** `{ version: 4, format: "gp-backup-encrypted", iv, ciphertext }`, `ciphertext` in `GPS2` format over the gzip envelope of the version 3 backup JSON. Readable backups stay `version: 3`.
 
 ## Data safety and merging (2.2.7 / 0.2.6)
 

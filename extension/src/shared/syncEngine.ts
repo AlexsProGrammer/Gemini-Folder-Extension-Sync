@@ -1,9 +1,4 @@
-import {
-  decryptWorkspace,
-  encryptWorkspace,
-  deriveWorkspaceKey,
-  PayloadTooLargeError
-} from './crypto';
+import { PayloadTooLargeError, SyncKey } from './crypto';
 import {
   debugLog,
   debugWarn,
@@ -169,8 +164,8 @@ function summarizeResponse(response: {
 }
 
 export class SyncEngine {
-  /** Ephemeral CryptoKey cache, keyed by account hash. Never persisted. */
-  private keys = new Map<string, CryptoKey>();
+  /** Ephemeral passphrase keys, per account hash. Never persisted. */
+  private keys = new Map<string, SyncKey>();
   private statuses = new Map<string, SyncStatus>();
   private statusMessages = new Map<string, string>();
   private pausedAccounts = new Set<string>();
@@ -258,14 +253,13 @@ export class SyncEngine {
   }
 
   /**
-   * Derives the AES-GCM-256 workspace key for the account from a passphrase
-   * and holds it exclusively in transient memory (ephemeral key lifecycle).
-   * The SHA-256 account hash doubles as the PBKDF2 salt.
+   * Holds the account's passphrase key in transient memory only. The AES keys
+   * are derived when data is first read or written.
    */
   async setPassphrase(accountId: string, passphrase: string): Promise<boolean> {
     if (this.stopped) return false;
     try {
-      const key = await deriveWorkspaceKey(passphrase, accountId);
+      const key = await SyncKey.create(passphrase, accountId);
       this.keys.set(accountId, key);
       this.clearCircuitBreaker(accountId);
       return true;
@@ -617,7 +611,8 @@ export class SyncEngine {
           this.reconcileExternalSyncMeta(accountHash, meta);
           return;
         }
-        const { ciphertext, iv } = await encryptWorkspace(snapshot, key);
+        this.showUnlocking(accountHash, key);
+        const { ciphertext, iv } = await key.encrypt(snapshot);
         if (this.enqueueSeq.get(accountHash) !== seq) {
           return;
         }
@@ -672,7 +667,7 @@ export class SyncEngine {
     accountHash: string,
     localState: WorkspacePayload,
     envelope: EncryptedSyncEnvelope,
-    key: CryptoKey,
+    key: SyncKey,
     response: Awaited<ReturnType<typeof requestRemotePush>>
   ): Promise<void> {
     if (response.success) {
@@ -700,11 +695,9 @@ export class SyncEngine {
       debugWarn('runPush: conflict detected; server state is newer');
       this.pushRetryAttempts.delete(accountHash);
       try {
-        const remoteState = await decryptWorkspace(
-          response.serverState.ciphertext,
-          response.serverState.iv,
-          key
-        );
+        const { ciphertext, iv } = response.serverState;
+        this.showUnlocking(accountHash, key, ciphertext);
+        const remoteState = await key.decrypt(ciphertext, iv);
         if (
           remoteState.version === localState.version &&
           remoteState.updatedAt === localState.updatedAt &&
@@ -788,7 +781,8 @@ export class SyncEngine {
         }
         return;
       }
-      const { ciphertext, iv } = await encryptWorkspace(localState, key);
+      this.showUnlocking(accountHash, key);
+      const { ciphertext, iv } = await key.encrypt(localState);
       const envelope: EncryptedSyncEnvelope = {
         version: localState.version,
         baseVersion: meta.lastSyncedVersion,
@@ -962,7 +956,8 @@ export class SyncEngine {
 
       let remoteState: WorkspacePayload;
       try {
-        remoteState = await decryptWorkspace(response.data.ciphertext, response.data.iv, key);
+        this.showUnlocking(accountHash, key, response.data.ciphertext);
+        remoteState = await key.decrypt(response.data.ciphertext, response.data.iv);
       } catch (error) {
         if (errorName(error) === 'OperationError') {
           this.handleErrorOutcome(accountHash, 'decryption_failed');
@@ -1226,6 +1221,11 @@ export class SyncEngine {
     this.unresolvedConflicts.set(accountHash, conflict);
     this.setStatus(accountHash, 'conflict');
     emit(SYNC_CONFLICT_EVENT, { accountId: accountHash });
+  }
+
+  /** Deriving a key takes a moment, especially on phones. */
+  private showUnlocking(accountHash: string, key: SyncKey, ciphertext?: string): void {
+    if (!key.isReady(ciphertext)) this.setStatus(accountHash, 'syncing', 'Unlocking…');
   }
 
   private setStatus(accountId: string, status: SyncStatus, message?: string, relay = true): void {

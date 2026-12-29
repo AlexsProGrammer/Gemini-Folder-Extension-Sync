@@ -119,6 +119,10 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.2.8 — Encrypted Backups
+
+Backup files can be encrypted, new passphrases need 12 characters, and the new encryption format can be read. Install it on every device before the next version. See [CHANGELOG.md](../CHANGELOG.md).
+
 ### v2.2.7 — Data Safety and Merging
 
 Automatic merging with synced deletions, undo for conflict decisions, and no more lost notes or prompt edits. See [CHANGELOG.md](../CHANGELOG.md).

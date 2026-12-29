@@ -62,7 +62,7 @@ export function createSettingsBadge(
     badge.classList.add(`dot-${status}`);
     const baseTooltip = STATUS_TOOLTIPS[status] ?? STATUS_TOOLTIPS.unconfigured;
     badge.title =
-      status === 'locked' && message
+      (status === 'locked' || status === 'syncing') && message
         ? message
         : (status === 'error' || status === 'offline') && message
           ? `${message} — Click to review settings.`

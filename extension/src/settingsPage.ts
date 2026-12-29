@@ -3,8 +3,8 @@
  * and the data wipe are handled here, where the Gemini page cannot read them.
  */
 import { getRawIdentifierForHash } from './shared/account';
-import { exportAllData, triggerImport } from './shared/backup';
-import { deriveWorkspaceKey, testPassphrase } from './shared/crypto';
+import { exportAllData, importData, triggerImport, type ImportResult } from './shared/backup';
+import { generatePassphrase, MIN_NEW_PASSPHRASE_LENGTH, SyncKey } from './shared/crypto';
 import { requestOriginPermissionSync } from './shared/permissionRequest';
 import { checkServerUrl, hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
 import {
@@ -74,6 +74,13 @@ export async function initSettingsPage(): Promise<void> {
   const serverUrlInput = element<HTMLInputElement>('gp-server-url');
   const apiKeyInput = element<HTMLInputElement>('gp-api-key');
   const passphraseInput = element<HTMLInputElement>('gp-passphrase');
+  const generateButton = element<HTMLButtonElement>('gp-generate');
+  const encryptedExport = element<HTMLInputElement>('gp-export-encrypted');
+  const readableExport = element<HTMLInputElement>('gp-export-readable');
+  const exportPassphrase = element<HTMLInputElement>('gp-export-passphrase');
+  const exportRepeat = element<HTMLInputElement>('gp-export-repeat');
+  const importPassphrase = element<HTMLInputElement>('gp-import-passphrase');
+  const decryptButton = element<HTMLButtonElement>('gp-import-decrypt');
   const globalToggle = element<HTMLInputElement>('gp-global-passphrase');
   const rememberToggle = element<HTMLInputElement>('gp-remember-passphrase');
   const urlNotice = element('gp-url-notice');
@@ -114,6 +121,7 @@ export async function initSettingsPage(): Promise<void> {
     element('gp-passphrase-label').textContent =
       global || !accountId ? 'Master encryption passphrase' : `Passphrase for ${accountLabel}`;
     passphraseInput.disabled = !global && !accountId;
+    generateButton.disabled = passphraseInput.disabled;
   }
 
   function fillPassphrase(settings: SyncSettings): void {
@@ -213,19 +221,45 @@ export async function initSettingsPage(): Promise<void> {
       next.globalPassphrase = current.globalPassphrase;
     }
 
+    // A passphrase already in use stays valid, however short it is.
+    let existing = [current.globalPassphrase, ...Object.values(current.accountPassphrases)].includes(passphrase);
     if (accountId) {
       const probe = await requestRemotePull({ serverUrl: url, apiKey }, accountId);
       if (probe.success && 'data' in probe) {
-        const key = await deriveWorkspaceKey(passphrase, accountId);
-        if (!(await testPassphrase(probe.data.ciphertext, probe.data.iv, key))) {
+        show(saveResult, 'Unlocking…');
+        const key = await SyncKey.create(passphrase, accountId);
+        if (!(await key.verifies(probe.data.ciphertext, probe.data.iv))) {
           show(saveResult, 'Wrong encryption passphrase for existing server data. Enter the passphrase used on your other device.', 'error');
           return;
         }
+        existing = true;
       }
     }
+    const short = passphrase.length > 0 && passphrase.length < MIN_NEW_PASSPHRASE_LENGTH;
+    if (short && !existing) {
+      show(
+        saveResult,
+        `A new passphrase needs at least ${MIN_NEW_PASSPHRASE_LENGTH} characters. To enter a shorter one that is already in use, open this page from Gemini.`,
+        'error'
+      );
+      return;
+    }
     await saveSyncSettings(next);
-    show(saveResult, 'Saved. Open Gemini tabs sync with these settings now.', 'ok');
+    show(
+      saveResult,
+      'Saved. Open Gemini tabs sync with these settings now.' +
+        (short ? ` Your passphrase is shorter than ${MIN_NEW_PASSPHRASE_LENGTH} characters; a longer one is much harder to guess.` : ''),
+      'ok'
+    );
   }
+
+  /** Puts a new passphrase into the field and shows it, so it can be copied. */
+  generateButton.addEventListener('click', () => {
+    passphraseInput.value = generatePassphrase();
+    passphraseInput.type = 'text';
+    element('gp-toggle-passphrase').textContent = 'Hide';
+    show(saveResult, 'Store this passphrase somewhere safe before saving. It cannot be recovered.');
+  });
 
   saveButton.addEventListener('click', () => {
     const url = serverUrl();
@@ -252,19 +286,62 @@ export async function initSettingsPage(): Promise<void> {
       });
   });
 
+  function updateExportFields(): void {
+    element('gp-export-encrypted-fields').hidden = !encryptedExport.checked;
+    element('gp-export-readable-warning').hidden = encryptedExport.checked;
+  }
+  encryptedExport.addEventListener('change', updateExportFields);
+  readableExport.addEventListener('change', updateExportFields);
+  updateExportFields();
+
   exportButton.addEventListener('click', () => {
+    let passphrase: string | undefined;
+    if (encryptedExport.checked) {
+      passphrase = exportPassphrase.value;
+      if (passphrase.length < MIN_NEW_PASSPHRASE_LENGTH) {
+        return show(ioResult, `The backup passphrase needs at least ${MIN_NEW_PASSPHRASE_LENGTH} characters.`, 'error');
+      }
+      if (passphrase !== exportRepeat.value) return show(ioResult, 'The two backup passphrases differ.', 'error');
+    }
     exportButton.disabled = true;
-    void exportAllData()
-      .then(() => show(ioResult, 'Backup file downloaded.', 'ok'))
+    show(ioResult, passphrase ? 'Encrypting…' : '');
+    void exportAllData(passphrase)
+      .then(() => {
+        exportPassphrase.value = '';
+        exportRepeat.value = '';
+        show(ioResult, 'Backup file downloaded.', 'ok');
+      })
       .catch((error) => show(ioResult, `Export failed: ${errorMessage(error)}`, 'error'))
       .finally(() => {
         exportButton.disabled = false;
       });
   });
 
+  /** The encrypted file that waits for its passphrase. */
+  let lockedBackup: File | null = null;
+
+  function reportImport(result: ImportResult, file: File): void {
+    lockedBackup = result.needsPassphrase ? file : null;
+    element('gp-import-unlock').hidden = !result.needsPassphrase;
+    if (!result.needsPassphrase) importPassphrase.value = '';
+    show(ioResult, result.message, result.success ? 'ok' : 'error');
+  }
+
   importButton.addEventListener('click', () => {
     show(ioResult, '');
-    triggerImport((result) => show(ioResult, result.message, result.success ? 'ok' : 'error'));
+    triggerImport(reportImport);
+  });
+
+  decryptButton.addEventListener('click', () => {
+    const file = lockedBackup;
+    if (!file || !importPassphrase.value) return;
+    decryptButton.disabled = true;
+    show(ioResult, 'Unlocking…');
+    void importData(file, importPassphrase.value)
+      .then((result) => reportImport(result, file))
+      .finally(() => {
+        decryptButton.disabled = false;
+      });
   });
 
   const RESOLUTION_LABELS = { keep_local: 'Keep this device', keep_remote: 'Keep other device', merge: 'Merge' };

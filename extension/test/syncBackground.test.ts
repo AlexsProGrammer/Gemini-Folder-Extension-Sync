@@ -8,8 +8,7 @@ const calls = vi.hoisted(() => ({
 
 vi.mock('../src/shared/crypto', async (original) => ({
   ...(await original<typeof import('../src/shared/crypto')>()),
-  encryptWorkspace: calls.encrypt,
-  deriveWorkspaceKey: async () => ({}) as CryptoKey
+  SyncKey: { create: async () => ({ isReady: () => true, encrypt: calls.encrypt }) }
 }));
 vi.mock('../src/shared/syncClient', () => ({
   requestCancelPendingPush: async () => {},

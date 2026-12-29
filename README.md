@@ -118,7 +118,7 @@ On touch devices the extension automatically switches to a mobile-tuned UI (dete
 1. Open Gemini, click the settings badge (pill) in the projects panel header, then **Open sync settings**. This opens the extension's own page, which the Gemini website cannot read.
 2. Enter your server URL (e.g. `https://sync.example.com`; plain `http://` works for local network addresses only) and **your personal API key** (`API_KEY_<NAME>` from `backend/.env`).
 3. Click **Test Connection** to verify reachability and authentication.
-4. Set a passphrase (global, or per-account) — this is your encryption key and is **never** sent anywhere. Losing it means losing access to synced data.
+4. Set a passphrase (global, or per-account) — this is your encryption key and is **never** sent anywhere. A new one needs at least 12 characters, and **Generate passphrase** creates a strong one. Losing it means losing access to synced data.
 5. Hit save; open Gemini tabs sync without a reload. A refresh badge ("Sync now") next to the status pill triggers an immediate push/pull on demand.
 
 ### Multi API Keys

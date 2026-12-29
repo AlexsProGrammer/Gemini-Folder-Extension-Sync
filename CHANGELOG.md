@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.8 (Extension) / 0.2.7 (Backend) — Encrypted Backups and New Encryption Format (Read Only)
+
+- **Install this version on every device before the next one.** It can read the stronger encryption format that the next version writes. Older versions would report a wrong passphrase.
+- **Encrypted backups:** Export offers **Encrypted** (recommended, with its own passphrase for the file) and **Readable**. Import recognizes both, and older backups.
+- **New passphrases need 12 characters.** Shorter ones already in use keep working.
+- **Generate passphrase** button on the sync settings page. A lost passphrase cannot be recovered.
+- **"Unlocking…"** is shown while a key is derived.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.7 (Extension) / 0.2.6 (Backend) — Data Safety and Merging
 
 - **Fewer conflict dialogs:** Changes to different items on two devices are merged automatically. The dialog appears when both changed the same project, chat or prompt, and then lists only those. The first sync of a device still asks about the whole workspace.

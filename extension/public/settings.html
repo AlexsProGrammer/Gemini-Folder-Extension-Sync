@@ -55,6 +55,8 @@
       }
       section.danger { border-color: var(--danger); }
       p { margin: 0; }
+      .group { display: flex; flex-direction: column; gap: 12px; }
+      [hidden] { display: none !important; }
       .hint { color: var(--muted); font-size: 12.5px; }
       label.field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
       label.check { display: flex; align-items: center; gap: 8px; }
@@ -123,6 +125,11 @@
           <input id="gp-passphrase" type="password" placeholder="Enter passphrase" spellcheck="false" autocomplete="off" />
           <button id="gp-toggle-passphrase" type="button">Show</button>
         </div>
+        <div class="row"><button id="gp-generate" type="button">Generate passphrase</button></div>
+        <p class="hint">
+          A new passphrase needs at least 12 characters. A lost passphrase cannot be recovered, and the
+          data on your server cannot be read without it.
+        </p>
         <label class="check">
           <input id="gp-remember-passphrase" type="checkbox" />
           Remember passphrase on disk across browser restarts
@@ -137,9 +144,35 @@
 
       <section>
         <h2>Backup and restore</h2>
+        <label class="check">
+          <input id="gp-export-encrypted" type="radio" name="gp-export-mode" checked />
+          Encrypted (recommended)
+        </label>
+        <label class="check">
+          <input id="gp-export-readable" type="radio" name="gp-export-mode" />
+          Readable
+        </label>
+        <div id="gp-export-encrypted-fields" class="group">
+          <label class="field">Passphrase for this backup file
+            <input id="gp-export-passphrase" type="password" autocomplete="new-password" />
+          </label>
+          <label class="field">Repeat the passphrase
+            <input id="gp-export-repeat" type="password" autocomplete="new-password" />
+          </label>
+        </div>
+        <p id="gp-export-readable-warning" class="error" hidden>
+          A readable backup contains all your notes, prompts and chat titles as plain text. Anyone who
+          gets the file can read them.
+        </p>
         <div class="row">
           <button id="gp-export" type="button">Export data</button>
           <button id="gp-import" type="button">Import data</button>
+        </div>
+        <div id="gp-import-unlock" class="group" hidden>
+          <label class="field">Passphrase of the backup file
+            <input id="gp-import-passphrase" type="password" autocomplete="off" />
+          </label>
+          <div class="row"><button id="gp-import-decrypt" type="button">Decrypt and import</button></div>
         </div>
         <p class="hint">
           The backup contains every Google account's projects, folders, chat assignments and the prompt

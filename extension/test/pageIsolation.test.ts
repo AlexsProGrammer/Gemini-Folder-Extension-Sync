@@ -332,3 +332,36 @@ describe('packaging', () => {
     expect(source).toContain('settings.js');
   });
 });
+
+describe('new passphrases', () => {
+  it('needs twelve characters unless the passphrase is already in use', async () => {
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
+    Object.assign((chrome as any).permissions, { request: async () => true });
+    Object.assign(chrome.runtime, { sendMessage: (message: unknown) => send(message, ownPage) });
+    await chrome.storage.local.remove('gemini_sync_settings');
+    await send({ action: 'SYNC_SESSION_CLEAR' }, ownPage);
+
+    const html = readFileSync('public/settings.html', 'utf8');
+    document.body.innerHTML = html.slice(html.indexOf('<main'), html.indexOf('</main>') + 7);
+    window.history.replaceState(null, '', `?account=${ACCOUNT}`);
+    const { initSettingsPage } = await import('../src/settingsPage');
+    await initSettingsPage();
+
+    const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+    field('gp-server-url').value = 'https://sync.example';
+    field('gp-api-key').value = API_KEY;
+    field('gp-passphrase').value = 'short';
+    field('gp-save').click();
+    await vi.waitFor(() => expect(field('gp-save-result').textContent).toContain('at least 12'));
+    expect((await getSyncSettings()).globalPassphrase).toBeUndefined();
+
+    await chrome.storage.local.set({
+      gemini_sync_settings: {
+        serverUrl: 'https://sync.example', apiKey: API_KEY,
+        useGlobalPassphrase: true, rememberPassphraseOnDisk: true, globalPassphrase: 'short'
+      }
+    });
+    field('gp-save').click();
+    await vi.waitFor(() => expect(field('gp-save-result').textContent).toContain('Saved'));
+  });
+});
