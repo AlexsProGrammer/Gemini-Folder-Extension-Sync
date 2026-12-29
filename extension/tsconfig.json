@@ -10,6 +10,6 @@
     "types": ["chrome"],
     "resolveJsonModule": true
   },
-  "include": ["src"]
+  "include": ["src", "test", "vitest.config.ts"]
 }
 

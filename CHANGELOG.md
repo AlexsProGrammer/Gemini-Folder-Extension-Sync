@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.2 (Extension) / 0.2.1 (Backend) — Sidebar Freeze Fix
+
+- **No more sidebar freezes with many chats:** A sidebar rescan now counts the chat links once instead of searching the whole list again for every chat. This removes the known cause of the browser's "stop this extension" prompt.
+- **Less work per rescan:** Chat IDs are parsed once per link, the unused search for the Gems section is gone, and hidden tabs no longer rescan until you return to them.
+- **First extension tests:** Added `npm test` (vitest + happy-dom) covering chat hiding, pinned rows, dragging and the cost of a rescan.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.1 (Extension) — Active Chat Highlighting
 
 - **Active chat highlighting in projects & folders:** Opening a chat inside a project or folder now highlights its row in the extension sidebar (`.active` + `aria-current="page"`) and stays synced across clicks, SPA navigation, rescans, and light/dark theme changes.

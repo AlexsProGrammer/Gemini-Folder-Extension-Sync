@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.0 (Extension) / 0.2.0 (Backend)
+Version: 2.2.2 (Extension) / 0.2.1 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 

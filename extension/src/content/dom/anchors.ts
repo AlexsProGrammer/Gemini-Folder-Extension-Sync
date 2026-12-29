@@ -1,3 +1,5 @@
+import type { SidebarIndex } from './nativeChats';
+
 const PROJECTS_HOST_ID = 'gemini-projects-host';
 const OVERLAY_HOST_ID = 'gemini-projects-overlay';
 const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems'];
@@ -83,26 +85,14 @@ function isGeminiSidebarRoot(element: HTMLElement): boolean {
 
 function hasConversationLinks(root: ParentNode): boolean {
   return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).some((link) =>
-    Boolean(getConversationId(link.href))
+    Boolean(getLinkConversationId(link))
   );
 }
 
 function countConversationLinks(root: ParentNode): number {
   return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-    Boolean(getConversationId(link.href))
+    Boolean(getLinkConversationId(link))
   ).length;
-}
-
-function getElementPath(element: Element): string {
-  const parts: string[] = [];
-  let current: Element | null = element;
-  while (current && current !== document.documentElement) {
-    const parent: HTMLElement | null = current.parentElement;
-    const index = parent ? Array.from(parent.children).indexOf(current) + 1 : 1;
-    parts.unshift(`${current.tagName.toLowerCase()}:nth-of-type(${index})`);
-    current = parent;
-  }
-  return parts.join(' > ');
 }
 
 export function findSidebarRoot(): HTMLElement | null {
@@ -226,11 +216,6 @@ function findSidebarByLandmarks(): HTMLElement | null {
     .sort((a, b) => a.area - b.area)[0].element;
 }
 
-export function findGemsSection(root: HTMLElement): HTMLElement | null {
-  const labels = getSectionLabelGroups();
-  return findSectionByTexts(root, labels.gemsPrimary) || findSectionByTexts(root, labels.gemsFallback);
-}
-
 export function findChatsSection(root: HTMLElement): HTMLElement | null {
   // Prefer stable structural anchors first so non-EN/ZH locales do not depend
   // on text-label heuristics.
@@ -334,7 +319,7 @@ export function findChatsListContainer(chatsHeader: HTMLElement | null): HTMLEle
 
 function findFirstConversationList(root: ParentNode): HTMLElement | null {
   const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-    Boolean(getConversationId(link.href))
+    Boolean(getLinkConversationId(link))
   );
   if (!links.length) {
     return null;
@@ -347,10 +332,10 @@ function findFirstConversationList(root: ParentNode): HTMLElement | null {
       break;
     }
     const currentCount = Array.from(current.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-      Boolean(getConversationId(link.href))
+      Boolean(getLinkConversationId(link))
     ).length;
     const parentCount = Array.from(parent.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) =>
-      Boolean(getConversationId(link.href))
+      Boolean(getLinkConversationId(link))
     ).length;
     if (parentCount !== currentCount || isGeminiSidebarRoot(parent)) {
       return current;
@@ -396,12 +381,10 @@ function ensureOverlayHost(): { host: HTMLElement; shadow: ShadowRoot } {
 
 export function injectProjectsSection(
   root: HTMLElement,
-  gemsSection: HTMLElement | null,
   chatsSection: HTMLElement | null
 ): { host: HTMLElement; shadow: ShadowRoot; overlayShadow: ShadowRoot } {
   let host = document.getElementById(PROJECTS_HOST_ID) as HTMLElement | null;
   const { parent, insertBefore } = getStableProjectsInsertion(root, chatsSection);
-  const placementKey = `${getElementPath(parent)}|${insertBefore ? getElementPath(insertBefore) : 'end'}`;
   if (!host) {
     host = document.createElement('div');
     host.id = PROJECTS_HOST_ID;
@@ -423,7 +406,6 @@ export function injectProjectsSection(
     parent.insertBefore(host, insertBefore);
   }
   host.style.visibility = 'visible';
-  host.dataset.gpPlacementKey = placementKey;
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
   if (!shadow.innerHTML) {
     shadow.innerHTML = `
@@ -516,6 +498,21 @@ function extractIdFromPath(pathname: string): string | null {
   return null;
 }
 
+const linkIdCache = new WeakMap<HTMLAnchorElement, { href: string; id: string | null }>();
+
+/**
+ * Conversation ID of a link's href, parsed once per href. Gemini can reuse row
+ * elements for another chat, so a cached entry is only valid for the same href.
+ */
+export function getLinkConversationId(link: HTMLAnchorElement): string | null {
+  const href = link.href;
+  const cached = linkIdCache.get(link);
+  if (cached && cached.href === href) return cached.id;
+  const id = getConversationId(href);
+  linkIdCache.set(link, { href, id });
+  return id;
+}
+
 export function getConversationId(input?: string | Element | null): string | null {
   if (!input) {
     return null;
@@ -544,13 +541,13 @@ export function getConversationId(input?: string | Element | null): string | nul
     return datasetId;
   }
 
-  if (element instanceof HTMLAnchorElement && element.href) {
-    return getConversationId(element.href);
+  if (element instanceof HTMLAnchorElement) {
+    return getLinkConversationId(element);
   }
 
   const link = element.querySelector<HTMLAnchorElement>('a[href]');
-  if (link?.href) {
-    return getConversationId(link.href);
+  if (link) {
+    return getLinkConversationId(link);
   }
 
   return null;
@@ -666,7 +663,11 @@ export function getConversationIdFromChatRow(row: Element | null): string | null
   return null;
 }
 
-export function findChatRowElement(target: Element | null, listRoot?: HTMLElement | null): HTMLElement | null {
+export function findChatRowElement(
+  target: Element | null,
+  listRoot?: HTMLElement | null,
+  index?: SidebarIndex
+): HTMLElement | null {
   if (!target) return null;
 
   const directListItem = target.closest('[role="listitem"], li') as HTMLElement | null;
@@ -678,19 +679,22 @@ export function findChatRowElement(target: Element | null, listRoot?: HTMLElemen
   let current: HTMLElement | null = (anchor?.parentElement || target.closest('div') || target) as HTMLElement | null;
   const boundary = listRoot || findChatsListContainer(findChatsSection(findSidebarRoot() || document.body));
 
+  // Nodes outside the indexed root are not in the map and are counted directly.
+  const countLinks = (node: HTMLElement) => index?.linkCount.get(node) ?? countConversationLinks(node);
+
   while (current && current !== document.body) {
     if (boundary && !boundary.contains(current) && current !== boundary) {
       break;
     }
 
-    const currentCount = countConversationLinks(current);
+    const currentCount = countLinks(current);
     if (currentCount === 1) {
       const parent = current.parentElement;
       if (!parent || parent === document.body || parent === boundary) {
         return current;
       }
 
-      const parentCount = countConversationLinks(parent);
+      const parentCount = countLinks(parent);
       if (parentCount !== 1) {
         return current;
       }

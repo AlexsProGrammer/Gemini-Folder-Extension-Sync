@@ -44,13 +44,24 @@ import {
   findChatRowElement,
   findChatsListContainer,
   findChatsSection,
-  findGemsSection,
   findSidebarRoot,
   getConversationId,
   getConversationIdFromChatRow,
+  getLinkConversationId,
   injectProjectsSection
 } from './dom/anchors';
 import { attachChatMenuEnhancer } from './dom/menus';
+import {
+  applyNativeChatVisibility as applySidebarChatVisibility,
+  buildSidebarIndex,
+  collectNativeChatLinks,
+  detectNativePinned,
+  ensureNativeRowsDraggable,
+  HIDDEN_ATTR,
+  normalizeTitle,
+  scanNativeChats,
+  SidebarIndex
+} from './dom/nativeChats';
 import { onSpaNavigation } from './dom/spaNavigation';
 import { findChatComposer, initComposerObserver, hasUserTurnsInChat } from './dom/composerObserver';
 import { initGeminiResponseFolding } from './gemini/responseFolding';
@@ -66,8 +77,7 @@ import {
 import { installSidebarInspector } from './sidebarInspector';
 import { CHAT_DRAG_MIME, createProjectsPanel } from './ui/projectsPanel';
 
-const BUILD_MARKER = '2.2.1';
-const HIDDEN_ATTR = 'data-gp-native-hidden';
+const BUILD_MARKER = '2.2.2';
 const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
@@ -913,6 +923,9 @@ function bindSidebarObservers(nextSidebar: HTMLElement) {
 }
 
 function rescanSidebar() {
+  // The visibilitychange listener rescans as soon as the tab returns.
+  if (document.visibilityState === 'hidden') return;
+
   if (isSparkSurface()) {
     cleanupInjectedProjects();
     disconnectRootObserver();
@@ -952,9 +965,12 @@ function rescanSidebar() {
   }
   pendingPanelRetryCount = 0;
   ensureChatsList();
-  ensureNativeRowsDraggable();
-  syncNativeChatsFromDom();
-  applyNativeChatVisibility();
+  if (sidebarRoot) {
+    const index = buildSidebarIndex(sidebarRoot);
+    ensureNativeRowsDraggable(sidebarRoot, chatsList, index);
+    syncNativeChatsFromDom(index);
+    applyNativeChatVisibility(index);
+  }
   panel?.setActiveConversation(getConversationId(window.location.href));
   renderPanelIfChanged();
 }
@@ -981,8 +997,7 @@ function ensurePanel() {
   if (!sidebarRoot) return false;
   if (!isExpandedSidebar(sidebarRoot)) return false;
   const chats = findChatsSection(sidebarRoot);
-  const gems = findGemsSection(sidebarRoot);
-  const { host, shadow, overlayShadow } = injectProjectsSection(sidebarRoot, gems, chats);
+  const { host, shadow, overlayShadow } = injectProjectsSection(sidebarRoot, chats);
 
   if (!panel || panelHost !== host) {
     panel?.destroy();
@@ -1132,64 +1147,14 @@ function ensureChatsList() {
   chatsObserver.observe(chatsList, { childList: true, subtree: true });
 }
 
-/**
- * Best-effort detection of Gemini's native pin state directly from the row
- * DOM. Two signals, checked in order:
- *
- * 1. Gemini's own pin marker: `<gem-icon fonticonname="push_pin">` rendered
- *    with the `conversation-pin-icon` class (localized aria-labels such as
- *    "Angepinnter Chat" / "Pinned chat" are unreliable to parse, so the icon
- *    identity is matched instead).
- * 2. Fallback: any labelled control exposing an "Unpin"-style label (rows
- *    without a visible pin marker but with an unpin action are pinned).
- */
-function detectNativePinned(row: HTMLElement): boolean {
-  // Gemini renders the pin badge as a Material "push_pin" font icon inside
-  // a gem-icon. Match the icon identity rather than the localized label.
-  const pinIcons = row.querySelectorAll<HTMLElement>(
-    'gem-icon[fonticonname="push_pin"], mat-icon[fonticon="push_pin"], .conversation-pin-icon'
-  );
-  if (pinIcons.length > 0) return true;
-
-  const labeled = row.querySelectorAll<HTMLElement>('[aria-label], [title]');
-  for (const node of Array.from(labeled)) {
-    const label = `${node.getAttribute('aria-label') || ''} ${node.getAttribute('title') || ''}`.toLowerCase();
-    if (/unpin|un-pin|nicht anpinnen|anpinnen aufheben|loslösen|取消置顶|取消置頂|解除置顶|取消釘選/.test(label)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function syncNativeChatsFromDom() {
+function syncNativeChatsFromDom(index: SidebarIndex) {
   if (!chatsList) {
     state.nativeConversationIds = new Set();
     state.nativeChatsReady = false;
     return;
   }
 
-  const updates: ChatRef[] = [];
-  const nativeConversationIds = new Set<string>();
-  for (const link of collectNativeChatLinks(chatsList)) {
-    const row = findChatRowElement(link, chatsList) || link;
-    const conversationId = getConversationId(link.href) || getConversationIdFromChatRow(row);
-    if (!conversationId) continue;
-    nativeConversationIds.add(conversationId);
-
-    const existing = state.chatIndex.get(conversationId);
-    const title = normalizeTitle(link.textContent || row.textContent || existing?.title || '');
-    const lastUrl = normalizeCanonicalChatUrl(link.href || existing?.lastUrl, conversationId);
-    if (!title && existing?.title) continue;
-
-    updates.push({
-      conversationId,
-      title: title || existing?.title || 'Untitled chat',
-      isPinned: existing?.isPinned === true || detectNativePinned(row as HTMLElement),
-      projectId: existing?.projectId ?? null,
-      updatedAt: existing?.updatedAt ?? Date.now(),
-      lastUrl
-    });
-  }
+  const { updates, conversationIds: nativeConversationIds } = scanNativeChats(chatsList, state.chatIndex, index);
   state.nativeConversationIds = nativeConversationIds;
   state.nativeChatsReady = nativeConversationIds.size > 0;
 
@@ -1235,117 +1200,9 @@ function syncNativeChatsFromDom() {
   }
 }
 
-function applyNativeChatVisibility() {
+function applyNativeChatVisibility(index?: SidebarIndex) {
   if (!sidebarRoot) return;
-
-  const touchedNodes = new Set<HTMLElement>();
-  // Scan the whole sidebar, not just the resolved chats list: Gemini can keep
-  // pinned conversations in their own group outside of it, and those rows must
-  // disappear from the All list as well once the chat joins a project/folder.
-  for (const link of collectNativeChatLinks(sidebarRoot)) {
-    const conversationId = getConversationId(link.href);
-    if (!conversationId) continue;
-    const target = findNativeChatHideTarget(link, conversationId);
-    if (!target) continue;
-
-    touchedNodes.add(target);
-    target.draggable = true;
-    if (state.chatIndex.get(conversationId)?.projectId) {
-      target.setAttribute(HIDDEN_ATTR, 'true');
-    } else {
-      target.removeAttribute(HIDDEN_ATTR);
-    }
-  }
-
-  sidebarRoot.querySelectorAll<HTMLElement>(`[${HIDDEN_ATTR}]`).forEach((node) => {
-    if (!touchedNodes.has(node)) node.removeAttribute(HIDDEN_ATTR);
-  });
-}
-
-/**
- * Maximum height/width slack of a wrapper that may still be treated as "one
- * chat row". Guards against hiding oversized containers (section bodies,
- * scroll regions) when Gemini nests a conversation unusually deep.
- */
-const MAX_NATIVE_ROW_HEIGHT = 120;
-const NATIVE_ROW_SELECTOR =
-  '[data-test-id="conversation"], gem-nav-list-item, .conversation-container, [role="listitem"], li';
-
-/**
- * Resolves the element to hide for a conversation that lives inside a
- * project/folder.
- *
- * Gemini renders a pinned conversation's pin marker (and other row chrome) as
- * a sibling of the chat link inside the row wrapper. Hiding only the link
- * leaves that chrome behind as a tiny stray marker floating between the
- * remaining rows of the All list. The hide target is therefore the widest
- * ancestor of the link that still belongs exclusively to this one
- * conversation:
- * - every conversation link inside it resolves to the same chat, and
- * - it stays within row-like geometry so large containers are never hidden.
- */
-function findNativeChatHideTarget(link: HTMLAnchorElement, conversationId: string): HTMLElement | null {
-  if (!sidebarRoot) return null;
-  const projectsHost = document.getElementById('gemini-projects-host');
-  const sidebarRect = sidebarRoot.getBoundingClientRect();
-
-  let best: HTMLElement | null = null;
-  let current: HTMLElement | null = link.parentElement;
-  while (current && current !== document.body) {
-    if (current === sidebarRoot) break;
-    if (!sidebarRoot.contains(current)) break;
-    if (current.id === 'gemini-projects-host' || (projectsHost && current.contains(projectsHost))) break;
-
-    // A wrapper collapsed by an earlier pass measures 0px; keep it hidden
-    // because geometry cannot be verified while it is display:none.
-    if (current.hasAttribute(HIDDEN_ATTR)) {
-      best = current;
-      break;
-    }
-
-    const chatLinks = Array.from(current.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(
-      (candidate) => Boolean(getConversationId(candidate.href))
-    );
-    // Wrappers that also render other conversations must stay visible.
-    if (chatLinks.some((candidate) => getConversationId(candidate.href) !== conversationId)) break;
-    if (chatLinks.length === 0) {
-      current = current.parentElement;
-      continue;
-    }
-
-    const rect = current.getBoundingClientRect();
-    if (rect.height <= 0 || rect.height > MAX_NATIVE_ROW_HEIGHT) break;
-    if (rect.width <= 0 || rect.width > sidebarRect.width + 24) break;
-
-    best = current;
-    current = current.parentElement;
-  }
-
-  if (best) return best;
-
-  // Fallbacks that still avoid leaving row chrome (pin marker, kebab) behind.
-  const rowLike = link.closest<HTMLElement>(NATIVE_ROW_SELECTOR);
-  if (
-    rowLike &&
-    sidebarRoot.contains(rowLike) &&
-    !(projectsHost && rowLike.contains(projectsHost))
-  ) {
-    const rowLinks = Array.from(rowLike.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(
-      (candidate) => Boolean(getConversationId(candidate.href))
-    );
-    if (rowLinks.length && rowLinks.every((candidate) => getConversationId(candidate.href) === conversationId)) {
-      return rowLike;
-    }
-  }
-  return link;
-}
-
-function collectNativeChatLinks(root: ParentNode): HTMLAnchorElement[] {
-  return Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((link) => {
-    if (!getConversationId(link.href)) return false;
-    if (link.closest('#gemini-projects-host')) return false;
-    return true;
-  });
+  applySidebarChatVisibility(sidebarRoot, state.chatIndex, index);
 }
 
 function installChatDragSources() {
@@ -1380,16 +1237,6 @@ function installChatDragSources() {
       // Some engines restrict dataTransfer writes; the drop handler tolerates it.
     }
   }, true);
-}
-
-function ensureNativeRowsDraggable() {
-  if (!sidebarRoot) return;
-  for (const link of collectNativeChatLinks(sidebarRoot)) {
-    const row = (chatsList && findChatRowElement(link, chatsList)) || link;
-    if (row instanceof HTMLElement) {
-      row.draggable = true;
-    }
-  }
 }
 
 async function handleSaveProject(project: Project) {
@@ -1589,17 +1436,10 @@ function resolveChatMetadata(conversationId: string): {
 function findNativeLinkByConversationId(conversationId: string): HTMLAnchorElement | null {
   const roots: ParentNode[] = [chatsList, sidebarRoot, document].filter(Boolean) as ParentNode[];
   for (const root of roots) {
-    const link = collectNativeChatLinks(root).find((candidate) => getConversationId(candidate.href) === conversationId);
+    const link = collectNativeChatLinks(root).find((candidate) => getLinkConversationId(candidate) === conversationId);
     if (link) return link;
   }
   return null;
-}
-
-function normalizeTitle(value: string): string {
-  return value
-    .replace(/\s+/g, ' ')
-    .replace(/\s*(?:Pinned|已置顶|置顶)\s*$/i, '')
-    .trim();
 }
 
 function installNativeHideStyle() {
@@ -1654,8 +1494,8 @@ function isRelevantChatsMutation(mutation: MutationRecord): boolean {
 function nodeHasConversationLink(node: Node): boolean {
   if (!(node instanceof Element)) return false;
   if (node.closest('#gemini-projects-host')) return false;
-  if (node instanceof HTMLAnchorElement && getConversationId(node.href)) return true;
-  return Boolean(Array.from(node.querySelectorAll<HTMLAnchorElement>('a[href]')).find((link) => getConversationId(link.href)));
+  if (node instanceof HTMLAnchorElement && getLinkConversationId(node)) return true;
+  return Boolean(Array.from(node.querySelectorAll<HTMLAnchorElement>('a[href]')).find((link) => getLinkConversationId(link)));
 }
 
 function renderPanelIfChanged(force = false) {
