@@ -8,6 +8,9 @@ import type {
   SyncConfig,
   SyncEnqueuePushMessage,
   SyncFlushPushMessage,
+  SyncHistoryBlob,
+  SyncHistoryEntry,
+  SyncHistoryMessage,
   SyncMessage,
   SyncOpenPermissionPageMessage,
   SyncOpenPermissionPageResult,
@@ -198,6 +201,34 @@ export async function requestRemotePull(
   } catch (error) {
     return transportFailure(error);
   }
+}
+
+async function requestHistory<T>(
+  config: SyncConfig,
+  accountId: string,
+  id?: number
+): Promise<SyncApiResponse<T>> {
+  const message: SyncHistoryMessage = {
+    action: 'SYNC_HISTORY',
+    accountId,
+    serverUrl: config.serverUrl,
+    apiKey: config.apiKey,
+    ...(id !== undefined ? { id } : {})
+  };
+  try {
+    const response = await runtimeSendMessage<SyncApiResponse<T> | null>(message);
+    return response ?? { success: false, error: 'network_error', message: 'Background worker returned no response.' };
+  } catch (error) {
+    return transportFailure(error);
+  }
+}
+
+export function requestHistoryList(config: SyncConfig, accountId: string) {
+  return requestHistory<SyncHistoryEntry[]>(config, accountId);
+}
+
+export function requestHistoryVersion(config: SyncConfig, accountId: string, id: number) {
+  return requestHistory<SyncHistoryBlob>(config, accountId, id);
 }
 
 export async function requestRemotePush(

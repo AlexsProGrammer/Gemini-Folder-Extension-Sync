@@ -7,6 +7,7 @@ import { exportAllData, importData, triggerImport, type ImportResult } from './s
 import { generatePassphrase, MIN_NEW_PASSPHRASE_LENGTH, SyncKey } from './shared/crypto';
 import { changePassphrase } from './shared/passphraseChange';
 import { requestOriginPermissionSync } from './shared/permissionRequest';
+import { listVersions, openVersion, restoreVersion, WrongPassphraseError } from './shared/restore';
 import { checkServerUrl, hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
 import {
   clearSessionPassphrases,
@@ -17,7 +18,7 @@ import {
   undoLastConflictDecision
 } from './shared/storage';
 import { openServerHostPermissionPage, requestRemotePull } from './shared/syncClient';
-import type { SyncApiResponse, SyncSettings } from './shared/types';
+import type { SyncApiResponse, SyncSettings, WorkspacePayload } from './shared/types';
 import {
   WIPE_MARKER_KEY,
   errorMessage,
@@ -424,14 +425,19 @@ export async function initSettingsPage(): Promise<void> {
       });
   });
 
-  const RESOLUTION_LABELS = { keep_local: 'Keep this device', keep_remote: 'Keep other device', merge: 'Merge' };
+  const RESOLUTION_LABELS = {
+    keep_local: 'Keep this device',
+    keep_remote: 'Keep other device',
+    merge: 'Merge',
+    restore: 'Restore an earlier version'
+  };
 
   async function refreshUndo(): Promise<void> {
     const copy = await findSafetyCopy(accountId || undefined);
     undoButton.disabled = !copy;
     element('gp-undo-info').textContent = copy
       ? `Last decision: "${RESOLUTION_LABELS[copy.resolution]}" on ${new Date(copy.savedAt).toLocaleString()} (partition ${copy.accountHash.slice(0, 8)}…).`
-      : 'There is no conflict decision to undo.';
+      : 'There is nothing to undo.';
   }
 
   undoButton.addEventListener('click', () => {
@@ -447,6 +453,118 @@ export async function initSettingsPage(): Promise<void> {
     })().catch((error) => {
       show(undoResult, `Could not undo: ${errorMessage(error)}`, 'error');
       undoButton.disabled = false;
+    });
+  });
+
+  const historyLoad = element<HTMLButtonElement>('gp-history-load');
+  const historyList = element<HTMLSelectElement>('gp-history-list');
+  const historyOpen = element<HTMLButtonElement>('gp-history-open');
+  const historyRestore = element<HTMLButtonElement>('gp-history-restore');
+  const historyPassphrase = element<HTMLInputElement>('gp-history-passphrase');
+  const historyResult = element('gp-history-result');
+  /** The decrypted version that waits for the confirmation. */
+  let openedVersion: WorkspacePayload | null = null;
+
+  function closeVersion(): void {
+    openedVersion = null;
+    historyRestore.hidden = true;
+    element('gp-history-summary').textContent = '';
+  }
+
+  /** The saved connection and the passphrase in use; restoring needs both. */
+  async function historyAccess() {
+    const settings = await getSyncSettings();
+    const passphrase = settings.useGlobalPassphrase ? settings.globalPassphrase : settings.accountPassphrases[accountId];
+    if (!settings.apiKey || settings.serverUrl !== serverUrl() || !passphrase) {
+      throw new Error('Save your settings with "Save & sync" first, including the passphrase.');
+    }
+    return { config: { serverUrl: settings.serverUrl, apiKey: settings.apiKey }, passphrase };
+  }
+
+  /** Runs one history step with its button disabled and errors shown. */
+  function historyStep(button: HTMLButtonElement, message: string, step: () => Promise<void>): void {
+    button.disabled = true;
+    show(historyResult, message);
+    void step()
+      .catch((error) => show(historyResult, errorMessage(error), 'error'))
+      .finally(() => {
+        button.disabled = false;
+      });
+  }
+
+  historyLoad.addEventListener('click', () => {
+    if (!accountId) return show(historyResult, 'Open this page from Gemini to restore one of its accounts.', 'error');
+    const check = checkServerUrl(serverUrl());
+    if (!check.ok) return show(historyResult, check.message, 'error');
+    const permission = requestPermission(serverUrl(), (message) => show(historyResult, message, 'error'));
+    historyStep(historyLoad, 'Loading…', async () => {
+      if (!(await permission)) return;
+      const { config } = await historyAccess();
+      const entries = await listVersions(config, accountId);
+      closeVersion();
+      element('gp-history-pick').hidden = entries.length === 0;
+      element('gp-history-unlock').hidden = true;
+      historyList.replaceChildren(
+        ...entries.map((entry) => {
+          const option = document.createElement('option');
+          option.value = String(entry.id);
+          option.textContent = `${new Date(entry.updatedAt).toLocaleString()} (${Math.max(1, Math.round(entry.size / 1024))} KB)`;
+          return option;
+        })
+      );
+      show(historyResult, entries.length === 0 ? 'The server has no earlier versions yet.' : '');
+    });
+  });
+
+  historyList.addEventListener('change', () => {
+    closeVersion();
+    element('gp-history-unlock').hidden = true;
+    historyPassphrase.value = '';
+    show(historyResult, '');
+  });
+
+  historyOpen.addEventListener('click', () => {
+    const id = Number(historyList.value);
+    closeVersion();
+    historyStep(historyOpen, 'Unlocking…', async () => {
+      const { config, passphrase } = await historyAccess();
+      try {
+        openedVersion = await openVersion(config, accountId, id, historyPassphrase.value || passphrase);
+      } catch (error) {
+        if (!(error instanceof WrongPassphraseError)) throw error;
+        element('gp-history-unlock').hidden = false;
+        show(historyResult, 'This version uses another passphrase. Enter the one used at that time.', 'error');
+        return;
+      }
+      const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
+      element('gp-history-summary').textContent = `This version holds ${[
+        count(Object.keys(openedVersion.projects).length, 'project'),
+        count(Object.keys(openedVersion.chats ?? {}).length, 'chat'),
+        count(openedVersion.prompts.length, 'prompt')
+      ].join(', ')}.`;
+      historyRestore.hidden = false;
+      show(historyResult, '');
+    });
+  });
+
+  historyRestore.addEventListener('click', () => {
+    const version = openedVersion;
+    if (!version) return;
+    historyStep(historyRestore, 'Restoring…', async () => {
+      const { config, passphrase } = await historyAccess();
+      const result = await restoreVersion(config, accountId, version, passphrase);
+      closeVersion();
+      historyPassphrase.value = '';
+      await refreshUndo();
+      if (result.uploaded) {
+        show(historyResult, 'Restored. Your other devices receive it the next time they sync.', 'ok');
+      } else {
+        show(
+          historyResult,
+          `Restored in this browser, but not uploaded: ${result.reason} An open Gemini tab uploads it the next time you focus it.`,
+          'error'
+        );
+      }
     });
   });
 

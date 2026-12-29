@@ -47,7 +47,7 @@ With the shipped `.env.example` the service listens on **`127.0.0.1:3350`** (cha
 
 ### 5. Nginx TLS reverse proxy (for remote access)
 
-The repo ships a production-ready config: [`nginx/gemini-folder-sync.config`](nginx/gemini-folder-sync.config) — HTTP→HTTPS redirect, TLS 1.2/1.3 with Mozilla intermediate settings, HSTS, an edge API-key header gate, a strict `GET|POST /api/v1/sync/<64 hex>`-only route table, per-IP rate limiting, and privacy-safe access logs (no client IPs, no query strings, never logs the `Authorization` header).
+The repo ships a production-ready config: [`nginx/gemini-folder-sync.config`](nginx/gemini-folder-sync.config) — HTTP→HTTPS redirect, TLS 1.2/1.3 with Mozilla intermediate settings, HSTS, an edge API-key header gate, a strict route table (`GET|POST /api/v1/sync/<64 hex>` and `GET …/history[/<id>]` only), per-IP rate limiting, and privacy-safe access logs (no client IPs, no query strings, never logs the `Authorization` header).
 
 Install it (Debian/Ubuntu):
 
@@ -83,6 +83,10 @@ The backend reads its entire configuration from `backend/.env`, which is passed 
 PORT=3350                     # listen port (must match the reverse-proxy upstream)
 DB_PATH=/app/data/sync.db     # SQLite file inside the container (bind-mounted ./data)
 LOG_LEVEL=info                # Fastify log level
+HISTORY_MAX_MB=100            # space for earlier versions, per account
+BACKUP_DIR=/app/data/backups  # default: "backups" next to the database
+BACKUP_INTERVAL_HOURS=24      # how often the database is copied
+BACKUP_KEEP=7                 # how many copies stay
 TRUST_PROXY=loopback,uniquelocal # proxy IPs/CIDRs or false (default covers loopback + Docker bridge); "true" is unsafe
 # CORS_ORIGINS=               # optional comma-separated allowlist (disabled by default)
 
@@ -127,9 +131,11 @@ Base URL: `http://127.0.0.1:3350` locally (your HTTPS domain behind the reverse 
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| `GET` | `/health` | Unauthenticated loopback health check (`{ status: 'ok' }`). Blocked externally by nginx's `location / { return 404; }`. |
+| `GET` | `/health` | Unauthenticated loopback health check (`{ status: 'ok' }`, `503` if the database cannot be read). Blocked externally by nginx's `location / { return 404; }`. |
 | `GET` | `/api/v1/sync/:accountId` | Fetch the encrypted blob. Returns `ETag` and `304 Not Modified` when `If-None-Match` matches; `404` if the account has never pushed. |
 | `POST` | `/api/v1/sync/:accountId` | Push `{ version, ciphertext, iv, updatedAt, baseVersion? }` inside a SQLite `IMMEDIATE` transaction. Returns `201`/`200` on success, `409` with `serverState` on stale `version`, or a missing or mismatched `baseVersion` once data exists (an identical repeat is accepted). `400` if `version` is more than 1,000,000 above the stored one or above 1,000,000,000, or `updatedAt` is more than one day ahead. |
+| `GET` | `/api/v1/sync/:accountId/history` | Earlier versions, newest first: `[{ id, version, updatedAt, replacedAt, size }]`. |
+| `GET` | `/api/v1/sync/:accountId/history/:id` | One earlier version with its `ciphertext` and `iv`; `404` if the account has no such version. |
 
 `accountId` must be a 64-character lowercase hex string (the client's SHA-256 account hash). `iv` (max 64 chars) and `ciphertext` (max 10,000,000 chars) must be valid Base64. Keys bound to a subset of accounts get `403` on accounts outside their binding.
 
@@ -155,7 +161,7 @@ If a bad push left an account with a version number that devices cannot get past
 docker compose exec gemini-sync-backend npm run account:reset-version -- <accountId>
 ```
 
-The stored row is saved to `data/reset-….json` and then removed. Sync next from the device that has the correct data; it uploads its copy. Delete the JSON file once you no longer need it.
+The stored row is saved to `data/reset-….json` and then removed; the history stays. Sync next from the device that has the correct data; it uploads its copy. Delete the JSON file once you no longer need it.
 
 ## Database Migrations
 
@@ -166,11 +172,47 @@ npm run db:generate    # generate migration SQL into ./drizzle
 npm run db:migrate     # apply migrations
 ```
 
-The table is also auto-created on boot if missing.
+The server applies them on every start and does not start if the `drizzle` folder is missing.
+
+## History
+
+Every push keeps the version it replaces. Per account these stay:
+
+- the last 10 versions
+- the newest version of each hour for 24 hours
+- the newest version of each day for 30 days
+
+up to `HISTORY_MAX_MB` (default 100), but always at least 3. Cleanup happens on a push, for that account only.
+
+**Restore from the extension** (sync settings → *Restore an earlier version*). Putting old data back on the server alone does not work: devices compare the version number inside the encrypted data, see the old data as older and overwrite it.
+
+The history is encrypted like the current data. **Changing the passphrase does not re-encrypt it:** earlier versions open with the earlier passphrase until they age out. If a passphrase was exposed, delete them: `docker compose stop`, then `sqlite3 data/sync.db "DELETE FROM sync_blob_history"` (and remove old backup files).
 
 ## Backups
 
-Everything lives in `backend/data/sync.db` (SQLite WAL). Stop the container (`docker compose stop`), copy the `data/` directory (or the single `.db` file plus `-wal`/`-shm` sidecars), and start it again.
+The server writes a copy of the database to `data/backups/sync-<time>.db` every 24 hours while it runs (the first one a minute after the start, if due) and keeps the newest 7. They contain all accounts and their history, still encrypted.
+
+**These files are on the same disk as the database. Copy them to another machine**, for example with a nightly job there:
+
+```bash
+rsync -a server:/path/to/backend/data/backups/ ./gemini-sync-backups/
+```
+
+To restore one after losing or damaging the database:
+
+```bash
+docker compose stop
+rm -f data/sync.db data/sync.db-wal data/sync.db-shm
+cp data/backups/sync-<time>.db data/sync.db
+sudo chown 1000:1000 data/sync.db
+docker compose start
+```
+
+A device that synced after that backup uploads its own, newer copy again. To go back to an earlier state on purpose, use the history instead.
+
+## Container
+
+`docker-compose.yml` runs the server with `init` (so `docker compose stop` is quick), a health check, a read-only file system apart from `./data` and `/tmp`, no Linux capabilities, `no-new-privileges`, 512 MB of memory and rotated logs. The base image is pinned by digest in the `Dockerfile`; to take over security updates, look up the new digest with `docker buildx imagetools inspect node:22-alpine` and replace both `FROM` lines.
 
 ## Tests
 
@@ -178,7 +220,7 @@ Everything lives in `backend/data/sync.db` (SQLite WAL). Stop the container (`do
 npx vitest run
 ```
 
-Covers: placeholder keys, the login check before the body, the failed login limit, version limits, per-key rate limits, the account reset, 401 without/with bad API key, 404 on unknown account, successful push + round-trip GET, 409 conflict on stale version, plus per-key account authorization (403 on unbound accounts, wildcard key access) and the API key registry itself.
+Covers: placeholder keys, the login check before the body, the failed login limit, version limits, per-key rate limits, the account reset, 401 without/with bad API key, 404 on unknown account, successful push + round-trip GET, 409 conflict on stale version, plus per-key account authorization (403 on unbound accounts, wildcard key access), the API key registry, the history and its retention rules, backups and the database upgrade.
 
 ## Project Layout
 
@@ -196,6 +238,6 @@ backend/
     ├── health.controller.ts    # Loopback GET /health check
     ├── common/guards/api-key.guard.ts            # Bearer validation
     ├── common/guards/api-key.registry.ts         # API_KEY_* env scan + per-key account bindings
-    ├── database/               # Drizzle + better-sqlite3 (WAL, synchronous=NORMAL, busy_timeout 5000)
+    ├── database/               # Drizzle + better-sqlite3 (WAL, synchronous=NORMAL, busy_timeout 5000), daily backup
     └── sync/                   # Controller (ETag/304), service (IMMEDIATE tx), DTOs, e2e specs
 ```

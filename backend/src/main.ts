@@ -11,6 +11,8 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, createAdapter());
 
   await configureApp(app);
+  // On SIGTERM and SIGINT: closes the database, then exits.
+  app.enableShutdownHooks();
 
   const port = Number(process.env.PORT) || 3350;
 

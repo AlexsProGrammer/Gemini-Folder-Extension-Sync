@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.3.0 (Extension) / 0.2.9 (Backend)
+Version: 2.3.1 (Extension) / 0.3.0 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -10,7 +10,7 @@ Version: 2.3.0 (Extension) / 0.2.9 (Backend)
 | `workspace_${accountHash}` | `WorkspacePayload` (schema v4) | shared (`src/shared/storage.ts`) | Account-partitioned encrypted sync blob. Projects, prompts, assigned/pinned chats, tagMeta. Mutations serialized via `withWorkspaceLock()`. |
 | `sync_meta_${accountHash}` | `{ lastSyncedVersion, dirty, etag?, localVersion? }` | written by `src/background.ts` (transitions in `src/shared/syncMeta.ts`) | Per-account sync metadata for `baseVersion` concurrency, offline conflict detection, and conditional `GET` (`If-None-Match`). |
 | `sync_base_${accountHash}` | `{ projects, chats, prompts: { [id]: updatedAt }, tags: { [tag]: color } }` | shared (`src/shared/storage.ts`), written by the sync engine | Last state the server confirmed. Removed on a `404` pull and when the server URL changes. |
-| `workspace_safety_${accountHash}` | `{ savedAt, resolution, envelope }[]` (max 3, newest first) | shared (`src/shared/storage.ts`) | Vault-sealed workspace from before each conflict decision. Not part of backups. |
+| `workspace_safety_${accountHash}` | `{ savedAt, resolution, envelope }[]` (max 3, newest first; `resolution` may be `restore`) | shared (`src/shared/storage.ts`) | Vault-sealed workspace from before each conflict decision or restore. Not part of backups. |
 | `gp_wiped_at` | `number` | settings page | Set by "Delete all local data"; the only key that survives it. |
 | `gp_ui_prefs_${accountHash}` | `{ projectsCollapsed, foldersCollapsed }` | shared (`src/shared/storage.ts`) | Device-local sidebar UI preferences (kept off the remote sync push path). |
 | `collapsed_folders_${accountHash}` | `string[]` | content (`src/content/index.ts`) | Per-account collapsed folder ids for the sidebar tree. |
@@ -138,3 +138,14 @@ Version: 2.3.0 (Extension) / 0.2.9 (Backend)
 - **Messages:** `SYNC_OPEN_SETTINGS_PAGE { accountId? }` → `{ opened, error? }`; `SYNC_STATUS_RELAY { detail }` → other Gemini tabs receive `SYNC_STATUS_CHANGED { detail }`; `SYNC_DATA_WIPED` → Gemini tabs receive it and reload. Replaces `BroadcastChannel('gp-sync-coord')`.
 - **Sender check:** own extension ID and `sender.url` required (Gemini or own page). `SYNC_SESSION_CLEAR`, `SYNC_CHECK_PERMISSION`, `SYNC_OPEN_PERMISSION_PAGE`, `SYNC_DATA_WIPED`: own pages only.
 - **`http://` rule:** `checkServerUrl()` (`src/shared/serverOrigin.ts`) allows it for `localhost`, `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `*.local`, `::1`, `fc00::/7`, `fe80::/10`. Otherwise pull, push and enqueue return error kind `insecure_url`, which pauses the account.
+
+## History, backups and operations (2.3.1 / 0.3.0)
+
+- **Table** `sync_blob_history`: `id` (autoincrement), `account_id`, `version`, `updated_at`, `replaced_at`, `iv`, `ciphertext`; index `(account_id, replaced_at)`. `upsertBlob()` copies the replaced row there in the same transaction, then prunes that account (`src/sync/history-retention.ts`, ages by `replaced_at`).
+- **Routes** (same login, account check and rate limit as sync): `GET /api/v1/sync/:accountId/history` → `[{ id, version, updatedAt, replacedAt, size }]`, newest first; `GET …/history/:id` → `{ id, accountId, version, updatedAt, replacedAt, iv, ciphertext }`, `400` non-numeric ID, `404` unknown.
+- **`304`:** `getBlobMeta()` reads `version` and `updated_at`; the ciphertext is loaded only if the ETag differs.
+- **Backups** (`src/database/backup.service.ts`): `BACKUP_DIR` (default `<dir of DB_PATH>/backups`), `BACKUP_INTERVAL_HOURS` (24), `BACKUP_KEEP` (7); names `sync-<ISO time with - for : and .>.db`, written as `.db.tmp` and renamed. `HISTORY_MAX_MB` (100).
+- **Operations:** `app.enableShutdownHooks()`; `/health` queries `sync_blobs` (`503` on failure). Start fails without `drizzle/meta/_journal.json` (resolved relative to the code, not the working directory). `0000` uses `CREATE TABLE IF NOT EXISTS`.
+- **Message** `SYNC_HISTORY { accountId, serverUrl, apiKey, id? }` (own pages only) → `SyncApiResponse` with the list, or with `id` one version.
+- **Restore** (`src/shared/restore.ts`): the current passphrase must open the server's current blob; an old version is opened with a `SyncKey` without a store. `restoreEarlierVersion(accountHash, earlier, server)` (`storage.ts`) saves a safety copy, applies the version as a new edit (changed items get `updatedAt` = now, removed ones deletion records), sets `version` above local and server, and the settings page pushes it with `baseVersion` = server version.
+

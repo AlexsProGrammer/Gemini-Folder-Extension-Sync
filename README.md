@@ -119,6 +119,7 @@ On touch devices the extension automatically switches to a mobile-tuned UI (dete
 2. Enter your server URL (e.g. `https://sync.example.com`; plain `http://` works for local network addresses only) and **your personal API key** (`API_KEY_<NAME>` from `backend/.env`).
 3. Click **Test Connection** to verify reachability and authentication.
 4. Set a passphrase (global, or per-account) — this is your encryption key and is **never** sent anywhere. A new one needs at least 12 characters, and **Generate passphrase** creates a strong one. Losing it means losing access to synced data. **Change passphrase** on the same page encrypts the server data again. Update all devices to extension 2.2.8 or newer before using 2.2.9.
+5. **Restore an earlier version** on the same page brings back what your server held before, for example after a wrong deletion (backend 0.3.0 or newer). Versions from before a passphrase change need the old passphrase.
 5. Hit save; open Gemini tabs sync without a reload. A refresh badge ("Sync now") next to the status pill triggers an immediate push/pull on demand.
 
 ### Multi API Keys

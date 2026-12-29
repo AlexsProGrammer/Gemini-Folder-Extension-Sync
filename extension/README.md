@@ -119,6 +119,10 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.3.1 — Restore an Earlier Version
+
+The sync settings page can restore any version your server kept (backend 0.3.0 or newer). See [CHANGELOG.md](../CHANGELOG.md).
+
 ### v2.3.0 — Backend Security
 
 Backend release; the extension only changes its version number. See [CHANGELOG.md](../CHANGELOG.md).

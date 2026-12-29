@@ -38,6 +38,7 @@ When sync is enabled:
 - **Zero-knowledge encryption:** Workspace data is gzip-compressed and encrypted in your browser using **AES-GCM-256** with a key derived from your passphrase via **PBKDF2 (SHA-256, 600,000 iterations, random salt)**.
 - **Encrypted payload only:** Only opaque Base64 ciphertext and initialization vectors (IVs) are sent to the server you configured. The backend cannot read your data.
 - **Passphrase handling:** Your passphrase never leaves your browser. By default it is stored only in `storage.session` (cleared when the browser closes). Persistent disk storage is strictly opt-in.
+- **History and backups on your server:** The backend keeps earlier encrypted versions (the last 10, plus hourly for a day and daily for 30 days, within a size limit) and daily copies of its database. Data you deleted stays in them until they are replaced, and versions from before a passphrase change open with the earlier passphrase.
 - **API key & server:** Your API key is sent only as a Bearer token to the server URL you configured to authenticate requests. Each key can be restricted to specific SHA-256 account hashes.
 - **Backend logging:** The open-source sync backend included in this repository stores encrypted blobs in a local SQLite file under your control and redacts authorization headers and client IP addresses from logs.
 
@@ -74,7 +75,7 @@ In accordance with the **Chrome Web Store User Data Policy (Limited Use)**, any 
 - **Confidentiality & integrity:** Client-side AES-GCM-256 encryption protects the content sent to your server; only the SHA-256 account hash identifies the account there.
 - **User rights (access, portability, erasure):**
   - *Access & Portability:* Export your full workspace to a file from the extension's sync settings page.
-  - *Erasure:* Delete all local data from the extension's sync settings page (or uninstall the extension). If you use the self-hosted backend, delete your data directly on your server (e.g., the SQLite database file).
+  - *Erasure:* Delete all local data from the extension's sync settings page (or uninstall the extension). If you use the self-hosted backend, delete your data directly on your server (the SQLite database file, which holds the history, and the `backups` folder, including copies you made elsewhere).
 
 ---
 

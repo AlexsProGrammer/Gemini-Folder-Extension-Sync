@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.1 (Extension) / 0.3.0 (Backend) — History, Backups and Safer Operation
+
+- **Restore an earlier version:** The sync settings page lists the versions your server kept, shows how many projects, chats and prompts one holds, and restores it on all your devices. **Undo** brings back what this browser held before. Needs backend 0.3.0.
+- **The server keeps history:** The last 10 versions, the newest of each hour for 24 hours and of each day for 30 days, at most 100 MB per account (`HISTORY_MAX_MB`), always at least 3.
+- **Changing your passphrase does not change the history.** Earlier versions stay encrypted with the old passphrase (you are asked for it when you open one) until newer pushes replace them.
+- **Daily backup** of the database to `data/backups`, the newest 7 are kept. Copy them to another machine as well.
+- **Cheaper checks:** "Nothing changed" (`304`) no longer loads the stored data.
+- **Safer container:** Health check, read-only file system, no Linux capabilities, memory and log limits, clean stop, a pinned base image and no compiler in the final image. `/health` now reads the database.
+- **The server does not start without its migrations** instead of creating the table itself.
+- **To update:** `docker compose up --build -d`, and **copy the new nginx config to your server** (keep your domain names). Without it the history is answered with `404`.
+
 ## 2.3.0 (Extension) / 0.2.9 (Backend) — Backend Security
 
 - **Before updating the backend: every device needs extension 2.2.0 or newer.** Older versions can only get conflicts.

@@ -7,6 +7,7 @@ import type {
   SyncCheckPermissionMessage,
   SyncEnqueuePushMessage,
   SyncFlushPushMessage,
+  SyncHistoryMessage,
   SyncMessage,
   SyncMeta,
   SyncMetaUpdate,
@@ -25,7 +26,12 @@ import type {
   SyncSessionSetMessage,
   SyncSessionWriteResult
 } from './shared/types';
-import { RemoteSyncBlobSchema, SyncConfirmationSchema } from './shared/schemas';
+import {
+  RemoteSyncBlobSchema,
+  SyncConfirmationSchema,
+  SyncHistoryBlobSchema,
+  SyncHistoryListSchema
+} from './shared/schemas';
 import {
   errorMessage,
   errorName,
@@ -133,7 +139,8 @@ const OWN_PAGE_ACTIONS = new Set([
   'SYNC_SESSION_CLEAR',
   'SYNC_CHECK_PERMISSION',
   'SYNC_OPEN_PERMISSION_PAGE',
-  'SYNC_DATA_WIPED'
+  'SYNC_DATA_WIPED',
+  'SYNC_HISTORY'
 ]);
 
 function isAuthorizedSender(sender: chrome.runtime.MessageSender, message: unknown): boolean {
@@ -364,6 +371,34 @@ async function handleSyncPull(
   }
 
   return { success: false, error: 'network_error', message: 'Sync pull failed.' };
+}
+
+/** Reads the server's earlier versions for the settings page. */
+async function handleSyncHistory(message: SyncHistoryMessage): Promise<SyncHandlerResponse> {
+  const { accountId, serverUrl, apiKey, id } = message;
+  const target = validateSyncEndpoint(serverUrl, accountId);
+  if (!target || (id !== undefined && (!Number.isSafeInteger(id) || id < 1))) {
+    return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
+  }
+  const insecure = insecureUrlFailure(serverUrl);
+  if (insecure) return insecure;
+  const denied = await checkHostPermission(target.origin);
+  if (denied) return denied;
+
+  try {
+    const response = await fetchWithTimeout(`${target.endpoint}/history${id === undefined ? '' : `/${id}`}`, {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${apiKey}` }
+    });
+    if (response.status !== 200) return mapHttpErrorResponse(response);
+    const schema = id === undefined ? SyncHistoryListSchema : SyncHistoryBlobSchema;
+    const parsed = schema.safeParse(await parseJsonResponse(response));
+    return parsed.success
+      ? { success: true, data: parsed.data }
+      : { success: false, error: 'network_error', status: 200, message: 'Malformed history response.' };
+  } catch (error) {
+    return mapFetchException(error, target.origin);
+  }
 }
 
 /** Raised by "Delete all local data": pushes started before it record nothing. */
@@ -1084,6 +1119,13 @@ webext.runtime.onMessage.addListener((
     handleOpenSettingsPage(message)
       .then((result) => sendResponse(result))
       .catch((error: Error) => sendResponse({ opened: false, error: error.message }));
+    return true;
+  }
+
+  if (message?.action === 'SYNC_HISTORY') {
+    handleSyncHistory(message)
+      .then((response) => sendResponse(response))
+      .catch((error: Error) => sendResponse({ success: false, error: 'network_error', message: error.message }));
     return true;
   }
 

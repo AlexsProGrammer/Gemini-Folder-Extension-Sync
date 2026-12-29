@@ -1,4 +1,4 @@
-CREATE TABLE `sync_blobs` (
+CREATE TABLE IF NOT EXISTS `sync_blobs` (
 	`account_id` text PRIMARY KEY NOT NULL,
 	`version` integer NOT NULL,
 	`ciphertext` text NOT NULL,
