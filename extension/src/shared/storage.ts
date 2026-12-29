@@ -6,6 +6,8 @@ import {
   StoredState,
   SyncConfig,
   SyncMeta,
+  SyncMetaUpdate,
+  SyncMetaUpdateResult,
   SyncSessionGetResult,
   SyncSessionWriteResult,
   SyncSettings,
@@ -22,6 +24,9 @@ import {
   storageLocalSet
 } from './webext';
 import { normalizeChatIndex, parseWorkspace } from './schemas';
+import { applySyncMetaUpdate, normalizeSyncMeta } from './syncMeta';
+import { normalizeServerUrl } from './serverOrigin';
+import { requestCancelPendingPush } from './syncClient';
 import { getRawIdentifierForHash, normalizeCanonicalChatUrl } from './account';
 import { isLocalVaultEnvelope, openWorkspaceEnvelope, sealWorkspaceEnvelope, VaultLockedError, type VaultMeta } from './vault';
 
@@ -54,50 +59,37 @@ export function getSyncMetaKey(accountHash: string): string {
 export async function getSyncMeta(accountHash: string): Promise<SyncMeta> {
   const key = getSyncMetaKey(accountHash);
   const result = await storageLocalGet<Record<string, unknown>>([key]);
-  const raw = result[key];
-  if (!raw || typeof raw !== 'object') {
-    return { lastSyncedVersion: 0, dirty: false };
-  }
-  const candidate = raw as Partial<SyncMeta>;
-  return {
-    lastSyncedVersion:
-      typeof candidate.lastSyncedVersion === 'number' && Number.isFinite(candidate.lastSyncedVersion)
-        ? candidate.lastSyncedVersion
-        : 0,
-    dirty: candidate.dirty === true,
-    ...(typeof candidate.etag === 'string' && candidate.etag ? { etag: candidate.etag } : {}),
-    ...(typeof candidate.localVersion === 'number' && Number.isFinite(candidate.localVersion)
-      ? { localVersion: candidate.localVersion }
-      : {})
-  };
+  return normalizeSyncMeta(result[key]);
 }
 
-export async function setSyncMeta(accountHash: string, meta: SyncMeta): Promise<void> {
-  await storageLocalSet({
-    [getSyncMetaKey(accountHash)]: {
-      lastSyncedVersion: meta.lastSyncedVersion,
-      dirty: meta.dirty,
-      ...(typeof meta.etag === 'string' && meta.etag ? { etag: meta.etag } : {}),
-      ...(typeof meta.localVersion === 'number' && Number.isFinite(meta.localVersion)
-        ? { localVersion: meta.localVersion }
-        : {})
-    }
+/**
+ * Asks the background script, the only regular writer of `sync_meta_*`, to
+ * apply one operation. Without an answer only `dirty` is set here, so the worst
+ * case is one unnecessary upload.
+ */
+export async function updateSyncMeta(accountHash: string, update: SyncMetaUpdate): Promise<SyncMeta> {
+  try {
+    const result = await runtimeSendMessage<SyncMetaUpdateResult | undefined>({
+      action: 'SYNC_META_UPDATE',
+      accountId: accountHash,
+      update
+    });
+    if (result?.ok) return result.meta;
+  } catch (error) {
+    console.warn('[gemini-projects] sync_meta update was not answered', error);
+  }
+  const current = await getSyncMeta(accountHash);
+  if (update.op !== 'markDirty' && update.op !== 'reset') return current;
+  const next = applySyncMetaUpdate(current, {
+    op: 'markDirty',
+    localVersion: update.localVersion
   });
+  await storageLocalSet({ [getSyncMetaKey(accountHash)]: next });
+  return next;
 }
 
 export async function markSyncDirty(accountHash: string, localVersion?: number): Promise<void> {
-  const current = await getSyncMeta(accountHash);
-  const nextLocalVersion =
-    typeof localVersion === 'number' && Number.isFinite(localVersion)
-      ? localVersion
-      : current.localVersion;
-  if (!current.dirty || nextLocalVersion !== current.localVersion) {
-    await setSyncMeta(accountHash, {
-      ...current,
-      dirty: true,
-      ...(nextLocalVersion !== undefined ? { localVersion: nextLocalVersion } : {})
-    });
-  }
+  await updateSyncMeta(accountHash, { op: 'markDirty', localVersion });
 }
 
 export function getLegacyMigrationFlagKey(accountHash: string): string {
@@ -521,18 +513,14 @@ export function reconcileSyncMetaAfterPush(
   etag?: string
 ): Promise<{ stillDirty: boolean; currentVersion: number }> {
   return withWorkspaceLock(accountHash, async () => {
-    const [currentWorkspace, currentMeta] = await Promise.all([
-      getWorkspaceUnlocked(accountHash, true),
-      getSyncMeta(accountHash)
-    ]);
-    const stillDirty = currentWorkspace.version > pushedVersion;
-    const nextEtag = etag ?? (!stillDirty ? currentMeta.etag : undefined);
-    await setSyncMeta(accountHash, {
-      lastSyncedVersion: Math.max(currentMeta.lastSyncedVersion, pushedVersion),
-      dirty: stillDirty,
-      localVersion: currentWorkspace.version,
-      ...(nextEtag ? { etag: nextEtag } : {})
+    const currentWorkspace = await getWorkspaceUnlocked(accountHash, true);
+    await updateSyncMeta(accountHash, {
+      op: 'pushed',
+      pushedVersion,
+      etag,
+      currentVersion: currentWorkspace.version
     });
+    const stillDirty = currentWorkspace.version > pushedVersion;
     return { stillDirty, currentVersion: currentWorkspace.version };
   });
 }
@@ -777,6 +765,20 @@ export async function getSyncSettings(): Promise<SyncSettings> {
   };
 }
 
+/** Nothing known about the old server applies to a new one: upload every account again. */
+async function resetSyncStateForNewServer(): Promise<void> {
+  const all = await storageLocalGet<Record<string, unknown>>(null);
+  const accounts = new Set<string>();
+  Object.keys(all).forEach((key) => {
+    const match = /^(?:workspace|sync_meta)_([0-9a-f]{64})$/.exec(key);
+    if (match) accounts.add(match[1]);
+  });
+  for (const accountHash of accounts) {
+    await requestCancelPendingPush(accountHash);
+    await updateSyncMeta(accountHash, { op: 'reset', lastSyncedVersion: 0 });
+  }
+}
+
 export async function saveSyncSettings(settings: SyncSettings): Promise<void> {
   const rememberOnDisk = settings.rememberPassphraseOnDisk === true;
   const accountPassphrases = { ...(settings.accountPassphrases ?? {}) };
@@ -792,6 +794,13 @@ export async function saveSyncSettings(settings: SyncSettings): Promise<void> {
       throw error;
     }
     console.warn('[gemini-projects] session passphrase write failed while disk persistence is enabled', error);
+  }
+
+  const stored = await storageLocalGet<Record<string, unknown>>([SYNC_SETTINGS_KEY]);
+  const previousUrl = (stored[SYNC_SETTINGS_KEY] as Partial<SyncSettings> | undefined)?.serverUrl;
+  // Before the new URL is written, so no push reaches the new server with the old base version.
+  if (previousUrl && normalizeServerUrl(previousUrl) !== normalizeServerUrl(settings.serverUrl)) {
+    await resetSyncStateForNewServer();
   }
 
   const writeId = generateSettingsWriteId();

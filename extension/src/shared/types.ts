@@ -194,6 +194,23 @@ export interface SyncMeta {
   localVersion?: number;
 }
 
+/** The fixed operations that may change `sync_meta_*`. */
+export type SyncMetaUpdate =
+  | { op: 'markDirty'; localVersion?: number }
+  | { op: 'pushed'; pushedVersion: number; etag?: string; currentVersion?: number }
+  | { op: 'adopted'; version: number; localVersion?: number; etag?: string }
+  | { op: 'reset'; lastSyncedVersion: number; localVersion?: number };
+
+export interface SyncMetaUpdateMessage {
+  action: 'SYNC_META_UPDATE';
+  accountId: string;
+  update: SyncMetaUpdate;
+}
+
+export type SyncMetaUpdateResult =
+  | { ok: true; meta: SyncMeta }
+  | { ok: false; error: string };
+
 /** Full server-side blob row (GET /api/v1/sync/:accountId response). */
 export interface RemoteSyncBlob extends EncryptedSyncEnvelope {
   accountId: string;
@@ -256,6 +273,7 @@ export type SyncSessionWriteResult =
   | { ok: false; error: string };
 
 export type SyncMessage =
+  | SyncMetaUpdateMessage
   | SyncPullMessage
   | SyncPushMessage
   | SyncEnqueuePushMessage
@@ -293,6 +311,7 @@ export type SyncErrorKind =
   | 'not_found'
   | 'conflict'
   | 'permission_denied'
+  | 'permission_pattern_rejected'
   | 'rate_limited'
   | 'payload_too_large'
   | 'server_error'

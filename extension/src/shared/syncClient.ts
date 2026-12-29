@@ -16,6 +16,7 @@ import type {
   SyncPushMessage
 } from './types';
 import { errorMessage, permissionsContains, permissionsRequest, runtimeSendMessage } from './webext';
+import { hasServerPermission, toPermissionPattern } from './serverOrigin';
 
 /**
  * Client-side bridge to the background CORS proxy. Content scripts never
@@ -64,10 +65,10 @@ export async function ensureServerHostPermission(serverUrl: string): Promise<Hos
   if (!origin) {
     return { granted: false, requested: false, error: 'Invalid server URL.' };
   }
-  const origins = [`${origin}/*`];
+  const origins = [toPermissionPattern(origin)!];
   let contains: boolean | null;
   try {
-    contains = await permissionsContains(origins);
+    contains = await hasServerPermission(permissionsContains, origin);
   } catch (error) {
     return { granted: false, requested: false, error: errorMessage(error) };
   }

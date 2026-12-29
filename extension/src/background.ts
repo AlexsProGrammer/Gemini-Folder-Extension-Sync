@@ -8,6 +8,10 @@ import type {
   SyncEnqueuePushMessage,
   SyncFlushPushMessage,
   SyncMessage,
+  SyncMeta,
+  SyncMetaUpdate,
+  SyncMetaUpdateMessage,
+  SyncMetaUpdateResult,
   SyncOpenPermissionPageMessage,
   SyncOpenPermissionPageResult,
   SyncPermissionResult,
@@ -31,6 +35,8 @@ import {
   storageSessionSet,
   webext
 } from './shared/webext';
+import { hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
+import { applySyncMetaUpdate, normalizeSyncMeta } from './shared/syncMeta';
 
 /**
  * The background service worker owns only privileged cross-origin network
@@ -113,6 +119,11 @@ function isSessionSetMessage(message: unknown): message is SyncSessionSetMessage
 function isSessionClearMessage(message: unknown): message is SyncSessionClearMessage {
   if (!message || typeof message !== 'object') return false;
   return (message as { action?: unknown }).action === 'SYNC_SESSION_CLEAR';
+}
+
+function isSyncMetaUpdateMessage(message: unknown): message is SyncMetaUpdateMessage {
+  if (!message || typeof message !== 'object') return false;
+  return (message as { action?: unknown }).action === 'SYNC_META_UPDATE';
 }
 
 function getExtensionOrigin(): string | null {
@@ -235,22 +246,35 @@ function mapHttpErrorResponse(response: Response): SyncHandlerResponse {
   return { success: false, error: 'network_error', status, message: `Unexpected HTTP status (${status}).` };
 }
 
-async function hasHostPermission(origin: string): Promise<boolean> {
-  const api = await webextPermissions();
-  if (!api) return true;
-  try {
-    return Boolean(await api.permissions.contains({ origins: [`${origin}/*`] }));
-  } catch {
-    return false;
-  }
-}
-
 function permissionDeniedResponse(): SyncHandlerFailure {
   return {
     success: false,
     error: 'permission_denied',
     message: 'Host permission for sync server is not granted.'
   };
+}
+
+/** The failure to report when the server may not be contacted, otherwise null. */
+async function checkHostPermission(serverUrl: string): Promise<SyncHandlerFailure | null> {
+  const api = await webextPermissions();
+  if (!api) return null;
+  try {
+    const granted = await hasServerPermission(
+      async (origins) => Boolean(await api.permissions.contains({ origins })),
+      serverUrl
+    );
+    return granted ? null : permissionDeniedResponse();
+  } catch (error) {
+    return {
+      success: false,
+      error: 'permission_pattern_rejected',
+      message: rejectedPatternMessage(serverUrl, error)
+    };
+  }
+}
+
+function rejectedPatternMessage(serverUrl: string, error: unknown): string {
+  return `The browser rejected the permission pattern ${toPermissionPattern(serverUrl)}: ${errorMessage(error)}`;
 }
 
 async function mapFetchException(error: unknown, origin: string): Promise<SyncHandlerFailure> {
@@ -261,8 +285,9 @@ async function mapFetchException(error: unknown, origin: string): Promise<SyncHa
       message: 'Sync server request timed out.'
     };
   }
-  if (errorName(error) === 'TypeError' && !(await hasHostPermission(origin))) {
-    return permissionDeniedResponse();
+  if (errorName(error) === 'TypeError') {
+    const denied = await checkHostPermission(origin);
+    if (denied) return denied;
   }
   return {
     success: false,
@@ -281,9 +306,8 @@ async function handleSyncPull(
   if (!target) {
     return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
   }
-  if (!(await hasHostPermission(target.origin))) {
-    return permissionDeniedResponse();
-  }
+  const denied = await checkHostPermission(target.origin);
+  if (denied) return denied;
 
   const headers: Record<string, string> = {
     'Authorization': `Bearer ${apiKey}`
@@ -322,7 +346,7 @@ async function handleSyncPull(
       return mapHttpErrorResponse(response);
     } catch (error) {
       const failure = await mapFetchException(error, target.origin);
-      if (failure.error === 'permission_denied' || attempt >= PULL_RETRY_DELAYS_MS.length) {
+      if (failure.error === 'permission_denied' || failure.error === 'permission_pattern_rejected' || attempt >= PULL_RETRY_DELAYS_MS.length) {
         return failure;
       }
       await delay(PULL_RETRY_DELAYS_MS[attempt]);
@@ -332,54 +356,43 @@ async function handleSyncPull(
   return { success: false, error: 'network_error', message: 'Sync pull failed.' };
 }
 
-const syncMetaWriteQueues = new Map<string, Promise<void>>();
+const syncMetaWriteQueues = new Map<string, Promise<unknown>>();
 
-function persistPushSyncMeta(
-  accountId: string,
-  pushedVersion: number,
-  etag?: string
-): Promise<void> {
-  const prev = syncMetaWriteQueues.get(accountId) ?? Promise.resolve();
-  const next = prev
-    .then(() => runPersistPushSyncMeta(accountId, pushedVersion, etag))
-    .catch(() => undefined);
-  syncMetaWriteQueues.set(accountId, next);
-  return next;
+/** The only regular writer of `sync_meta_*`: read, change and write, one at a time per account. */
+function updateSyncMeta(accountId: string, update: SyncMetaUpdate): Promise<SyncMeta> {
+  const run = async (): Promise<SyncMeta> => {
+    const key = `sync_meta_${accountId}`;
+    const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+    const next = applySyncMetaUpdate(normalizeSyncMeta(raw), update);
+    await storageLocalSet({ [key]: next });
+    return next;
+  };
+  const result = (syncMetaWriteQueues.get(accountId) ?? Promise.resolve()).then(run, run);
+  syncMetaWriteQueues.set(accountId, result.catch(() => undefined));
+  return result;
 }
 
-async function runPersistPushSyncMeta(
+async function persistPushSyncMeta(
   accountId: string,
   pushedVersion: number,
   etag?: string
 ): Promise<void> {
-  const key = `sync_meta_${accountId}`;
   try {
-    const result = await storageLocalGet<Record<string, unknown>>([key]);
-    const raw = result[key];
-    const existing = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-    const prevLastSynced =
-      typeof existing.lastSyncedVersion === 'number' && Number.isFinite(existing.lastSyncedVersion)
-        ? existing.lastSyncedVersion
-        : 0;
-    const localVersion =
-      typeof existing.localVersion === 'number' && Number.isFinite(existing.localVersion)
-        ? existing.localVersion
-        : undefined;
-    const nextLastSynced = Math.max(prevLastSynced, pushedVersion);
-    const nextLocalVersion = localVersion !== undefined ? Math.max(localVersion, pushedVersion) : undefined;
-    const stillDirty = localVersion !== undefined ? localVersion > pushedVersion : existing.dirty === true;
-    const nextEtag = etag ?? (!stillDirty && typeof existing.etag === 'string' && existing.etag ? existing.etag : undefined);
-    await storageLocalSet({
-      [key]: {
-        lastSyncedVersion: nextLastSynced,
-        dirty: stillDirty,
-        ...(nextLocalVersion !== undefined ? { localVersion: nextLocalVersion } : {}),
-        ...(nextEtag ? { etag: nextEtag } : {})
-      }
-    });
+    await updateSyncMeta(accountId, { op: 'pushed', pushedVersion, etag });
   } catch (error) {
     console.warn('[gemini-projects] background sync_meta update failed', error);
   }
+}
+
+async function handleSyncMetaUpdate(message: SyncMetaUpdateMessage): Promise<SyncMetaUpdateResult> {
+  if (!ACCOUNT_ID_RE.test(message.accountId)) {
+    return { ok: false, error: 'Invalid account ID.' };
+  }
+  // The server state is being replaced, so earlier commits no longer form its history.
+  if (message.update.op === 'reset') {
+    lastCommittedPush.delete(message.accountId);
+  }
+  return { ok: true, meta: await updateSyncMeta(message.accountId, message.update) };
 }
 
 async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResponse> {
@@ -388,9 +401,8 @@ async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResp
   if (!target) {
     return { success: false, error: 'network_error', message: 'Invalid sync endpoint parameters.' };
   }
-  if (!(await hasHostPermission(target.origin))) {
-    return permissionDeniedResponse();
-  }
+  const denied = await checkHostPermission(target.origin);
+  if (denied) return denied;
 
   for (let attempt = 0; attempt <= PULL_RETRY_DELAYS_MS.length; attempt++) {
     try {
@@ -434,7 +446,7 @@ async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResp
       return mapHttpErrorResponse(response);
     } catch (error) {
       const failure = await mapFetchException(error, target.origin);
-      if (failure.error === 'permission_denied' || attempt >= PULL_RETRY_DELAYS_MS.length) {
+      if (failure.error === 'permission_denied' || failure.error === 'permission_pattern_rejected' || attempt >= PULL_RETRY_DELAYS_MS.length) {
         return failure;
       }
       await delay(PULL_RETRY_DELAYS_MS[attempt]);
@@ -482,7 +494,8 @@ function shouldClearPersistedPush(response: SyncHandlerResponse): boolean {
     response.error === 'forbidden' ||
     response.error === 'conflict' ||
     response.error === 'payload_too_large' ||
-    response.error === 'permission_denied'
+    response.error === 'permission_denied' ||
+    response.error === 'permission_pattern_rejected'
   );
 }
 
@@ -809,16 +822,18 @@ async function handleCheckPermission(message: SyncCheckPermissionMessage): Promi
   if (!origin) {
     return { granted: false, error: 'Invalid server URL.' };
   }
-  const origins = [`${origin}/*`];
   const api = await webextPermissions();
   if (!api) {
     return { granted: false, error: 'Permissions API unavailable.' };
   }
   try {
-    const granted = Boolean(await api.permissions.contains({ origins }));
-    return granted ? { granted: true, requested: false } : { granted: false, requested: false };
+    const granted = await hasServerPermission(
+      async (origins) => Boolean(await api.permissions.contains({ origins })),
+      origin
+    );
+    return { granted, requested: false };
   } catch (error) {
-    return { granted: false, error: errorMessage(error) };
+    return { granted: false, error: rejectedPatternMessage(origin, error) };
   }
 }
 
@@ -984,6 +999,7 @@ webext.runtime.onMessage.addListener((
       | SyncOpenPermissionPageResult
       | SyncSessionGetResult
       | SyncSessionWriteResult
+      | SyncMetaUpdateResult
   ) => void
 ) => {
   if (!isAuthorizedSender(sender)) {
@@ -1034,6 +1050,13 @@ webext.runtime.onMessage.addListener((
         error: 'network_error',
         message: error.message
       }));
+    return true;
+  }
+
+  if (isSyncMetaUpdateMessage(message)) {
+    handleSyncMetaUpdate(message)
+      .then((result) => sendResponse(result))
+      .catch((error: Error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
 

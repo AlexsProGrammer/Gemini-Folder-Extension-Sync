@@ -14,7 +14,7 @@ import {
   hasWorkspace,
   putWorkspace,
   reconcileSyncMetaAfterPush,
-  setSyncMeta,
+  updateSyncMeta,
   withWorkspaceLock,
   WORKSPACE_SCHEMA_VERSION
 } from './storage';
@@ -200,6 +200,7 @@ const AUTH_CIRCUIT_BREAKER_ERRORS = new Set<SyncErrorKind>([
   'unauthorized',
   'forbidden',
   'permission_denied',
+  'permission_pattern_rejected',
   'decryption_failed'
 ]);
 
@@ -220,6 +221,8 @@ function formatSyncErrorMessage(error: SyncErrorKind, status?: number, message?:
       return 'API key is not authorized for this account (403). Check the key binding on the server.';
     case 'permission_denied':
       return message ?? 'Host permission for sync server is not granted. Open Sync settings to grant access.';
+    case 'permission_pattern_rejected':
+      return message ?? 'The browser rejected the host permission pattern for the sync server.';
     case 'rate_limited':
       return message ?? 'Rate limited by sync server (429).';
     case 'payload_too_large':
@@ -260,6 +263,8 @@ export class SyncEngine {
   private statuses = new Map<string, SyncStatus>();
   private statusMessages = new Map<string, string>();
   private pausedAccounts = new Set<string>();
+  /** Versions a server answer confirmed during this session, per account. */
+  private confirmedVersions = new Map<string, number>();
   private unresolvedConflicts = new Map<string, SyncConflictDetail>();
   private pushTimers = new Map<string, number>();
   private pushRetryTimers = new Map<string, number>();
@@ -836,7 +841,12 @@ export class SyncEngine {
       ]);
       if (!meta.dirty && localState.version <= meta.lastSyncedVersion) {
         debugLog('runPush: workspace already synced by another tab; skipping redundant push');
-        this.setStatus(accountHash, 'synced');
+        if (this.confirmedVersions.get(accountHash) === meta.lastSyncedVersion) {
+          this.setStatus(accountHash, 'synced');
+        } else {
+          // Only the server can say whether it still has this version.
+          await this.runPull(accountHash);
+        }
         return;
       }
       const { ciphertext, iv } = await encryptWorkspace(localState, key);
@@ -877,6 +887,7 @@ export class SyncEngine {
   ): Promise<void> {
     this.pushRetryAttempts.delete(accountHash);
     this.pausedAccounts.delete(accountHash);
+    this.confirmedVersions.set(accountHash, pushedVersion);
     const { stillDirty } = await reconcileSyncMetaAfterPush(
       accountHash,
       pushedVersion,
@@ -950,10 +961,20 @@ export class SyncEngine {
           this.pausedAccounts.delete(accountHash);
           // Server has no state yet: seed it from the local workspace.
           debugLog(`runPull: 404 not_found; local workspace exists: ${localExists}. ${localExists ? 'Scheduling initial push (seed).' : 'Nothing to seed.'}`);
+          this.confirmedVersions.delete(accountHash);
           if (localExists) {
+            // The server lost or never had this account: forget what was synced.
+            await withWorkspaceLock(accountHash, async () => {
+              const local = await getWorkspaceInLock(accountHash);
+              await updateSyncMeta(accountHash, {
+                op: 'reset',
+                lastSyncedVersion: 0,
+                localVersion: local.version
+              });
+            });
             this.schedulePush(accountHash);
           } else {
-            this.setStatus(accountHash, 'synced');
+            this.setStatus(accountHash, 'idle', 'Nothing to sync yet.');
           }
           return;
         }
@@ -972,9 +993,7 @@ export class SyncEngine {
       if ('notModified' in response && response.notModified) {
         this.pausedAccounts.delete(accountHash);
         debugLog('runPull: 304 Not Modified; skipping decryption');
-        if (response.etag && response.etag !== preMeta.etag) {
-          await setSyncMeta(accountHash, { ...preMeta, etag: response.etag });
-        }
+        this.confirmedVersions.set(accountHash, preMeta.lastSyncedVersion);
         if (preMeta.dirty) {
           this.schedulePush(accountHash);
         } else {
@@ -1030,21 +1049,40 @@ export class SyncEngine {
           }
           debugLog('runPull: remote is newer; adopting remote state');
           await putWorkspace(accountHash, remoteState);
-          await setSyncMeta(accountHash, {
-            lastSyncedVersion: remoteState.version,
-            dirty: false,
-            localVersion: remoteState.version,
-            ...(nextEtag ? { etag: nextEtag } : {})
+          await updateSyncMeta(accountHash, {
+            op: 'adopted',
+            version: remoteState.version,
+            etag: nextEtag
           });
           return { kind: 'adopted' as const };
         }
 
         if (localState.version > remoteState.version) {
+          // A restored server holds older data than was synced. When the server
+          // is ahead of lastSyncedVersion, leave it so the push answers 409.
+          const behind = meta.lastSyncedVersion > remoteState.version;
+          const unmarked = meta.lastSyncedVersion === remoteState.version && !meta.dirty;
+          if (behind || unmarked) {
+            await updateSyncMeta(accountHash, {
+              op: 'reset',
+              lastSyncedVersion: remoteState.version,
+              localVersion: localState.version
+            });
+          }
           return { kind: 'push_local' as const };
         }
 
         if (meta.dirty) {
-          return { kind: 'conflict' as const, localState };
+          if (!areWorkspacesEquivalent(localState, remoteState)) {
+            return { kind: 'conflict' as const, localState };
+          }
+          await updateSyncMeta(accountHash, {
+            op: 'adopted',
+            version: remoteState.version,
+            localVersion: localState.version,
+            etag: nextEtag
+          });
+          return { kind: 'in_sync' as const };
         }
 
         if (meta.lastSyncedVersion === 0 && workspaceHasContent(remoteState)) {
@@ -1056,21 +1094,20 @@ export class SyncEngine {
           }
           debugLog('runPull: initial sync at equal version; adopting remote state');
           await putWorkspace(accountHash, remoteState);
-          await setSyncMeta(accountHash, {
-            lastSyncedVersion: remoteState.version,
-            dirty: false,
-            localVersion: remoteState.version,
-            ...(nextEtag ? { etag: nextEtag } : {})
+          await updateSyncMeta(accountHash, {
+            op: 'adopted',
+            version: remoteState.version,
+            etag: nextEtag
           });
           return { kind: 'adopted' as const };
         }
 
         if (meta.lastSyncedVersion !== remoteState.version || (nextEtag && meta.etag !== nextEtag)) {
-          await setSyncMeta(accountHash, {
-            lastSyncedVersion: remoteState.version,
-            dirty: false,
+          await updateSyncMeta(accountHash, {
+            op: 'adopted',
+            version: remoteState.version,
             localVersion: localState.version,
-            ...(nextEtag ? { etag: nextEtag } : {})
+            etag: nextEtag
           });
         }
         return { kind: 'in_sync' as const };
@@ -1080,6 +1117,9 @@ export class SyncEngine {
         debugWarn('runPull: conflicting local and remote state; raising conflict');
         await this.handleConflict(accountHash, outcome.localState, remoteState);
         return;
+      }
+      if (outcome.kind !== 'push_local') {
+        this.confirmedVersions.set(accountHash, remoteState.version);
       }
       if (outcome.kind === 'adopted') {
         dispatchWindowEvent(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
@@ -1130,12 +1170,9 @@ export class SyncEngine {
 
       await withWorkspaceLock(accountHash, async () => {
         await putWorkspace(accountHash, conflict.remoteState);
-        await setSyncMeta(accountHash, {
-          lastSyncedVersion: conflict.remoteState.version,
-          dirty: false,
-          localVersion: conflict.remoteState.version
-        });
+        await updateSyncMeta(accountHash, { op: 'adopted', version: conflict.remoteState.version });
       });
+      this.confirmedVersions.set(accountHash, conflict.remoteState.version);
       dispatchWindowEvent(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
       this.setStatus(accountHash, 'synced');
       return;
@@ -1149,9 +1186,9 @@ export class SyncEngine {
       };
       await withWorkspaceLock(accountHash, async () => {
         await putWorkspace(accountHash, next);
-        await setSyncMeta(accountHash, {
+        await updateSyncMeta(accountHash, {
+          op: 'reset',
           lastSyncedVersion: conflict.remoteState.version,
-          dirty: true,
           localVersion: next.version
         });
       });
@@ -1162,9 +1199,9 @@ export class SyncEngine {
     const merged = mergeWorkspaces(conflict.localState, conflict.remoteState, accountHash);
     await withWorkspaceLock(accountHash, async () => {
       await putWorkspace(accountHash, merged);
-      await setSyncMeta(accountHash, {
+      await updateSyncMeta(accountHash, {
+        op: 'reset',
         lastSyncedVersion: conflict.remoteState.version,
-        dirty: true,
         localVersion: merged.version
       });
     });

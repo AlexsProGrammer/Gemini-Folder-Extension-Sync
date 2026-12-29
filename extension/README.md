@@ -117,6 +117,12 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.2.4 — Sync Reliability
+
+- "In sync" is shown only after the server confirmed the data; deleted or restored server data is uploaded again.
+- Firefox works with server addresses that include a port.
+- Changing the server URL uploads every account to the new server.
+
 ### v2.2.3 — Page Responsiveness
 
 - **Faster clicks and calmer long chats:** Clicks outside the sidebar cost almost nothing, folded responses stay folded, and streaming answers cause less background work.

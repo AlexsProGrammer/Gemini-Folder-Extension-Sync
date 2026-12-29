@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.4 (Extension) / 0.2.3 (Backend) — Sync Reliability
+
+- **"In sync" means the server has your data:** If the server's data was deleted or restored from an older backup, the extension now uploads it again. It no longer shows "in sync" based only on its own records, and a newer edit from another device is still reported as a conflict.
+- **Firefox and servers with a port:** Host permission is requested without the port, so addresses such as `http://192.168.0.2:3350` work. Permissions granted earlier in Chrome with a port stay valid.
+- **Changing the server address:** Saving a different server URL now uploads every account to the new server. A trailing slash does not count as a change.
+- **No false conflict for identical data:** If local and server data are the same, a pull no longer asks you to choose between them.
+- **One writer for sync state:** Only the background script updates the sync records, so two parts of the extension can no longer overwrite each other.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.3 (Extension) / 0.2.2 (Backend) — Page Responsiveness
 
 - **Fast clicks in long chats:** A click or right-click outside the sidebar no longer searches the conversation for a chat ID.

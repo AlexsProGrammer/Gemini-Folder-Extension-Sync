@@ -1,0 +1,298 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/shared/account', async (original) => ({
+  ...(await original<typeof import('../src/shared/account')>()),
+  getRawIdentifierForHash: async () => 'someone@example.com'
+}));
+
+import { SyncEngine } from '../src/shared/syncEngine';
+import {
+  getSyncMeta,
+  getWorkspace,
+  markSyncDirty,
+  saveSyncSettings,
+  saveWorkspace
+} from '../src/shared/storage';
+import { hasServerPermission, toPermissionPattern } from '../src/shared/serverOrigin';
+import type { EncryptedSyncEnvelope, SyncSettings } from '../src/shared/types';
+
+const SERVER = 'https://sync.example';
+
+/** Stands in for the server, with the conflict rules of `sync.service.ts`. */
+const rows = new Map<string, EncryptedSyncEnvelope>();
+let posts = 0;
+let beforePost: (() => Promise<void>) | null = null;
+
+async function fakeFetch(url: string, init: RequestInit): Promise<Response> {
+  const id = url.split('/').pop()!;
+  const row = rows.get(id);
+  const etag = (blob: EncryptedSyncEnvelope) => `"v${blob.version}-${blob.updatedAt}"`;
+  if (init.method === 'GET') {
+    if (!row) return new Response(null, { status: 404 });
+    if ((init.headers as Record<string, string>)['If-None-Match'] === etag(row)) {
+      return new Response(null, { status: 304, headers: { ETag: etag(row) } });
+    }
+    return Response.json({ ...row, accountId: id }, { headers: { ETag: etag(row) } });
+  }
+  posts += 1;
+  await beforePost?.();
+  const dto = JSON.parse(String(init.body)) as EncryptedSyncEnvelope;
+  const existing = rows.get(id);
+  if (existing && (existing.version !== dto.baseVersion || dto.version <= existing.version)) {
+    return Response.json({ serverState: { ...existing, accountId: id } }, { status: 409 });
+  }
+  rows.set(id, dto);
+  return Response.json(
+    { status: 'success', version: dto.version, updatedAt: dto.updatedAt },
+    { headers: { ETag: etag(dto) } }
+  );
+}
+
+let toBackground: (message: unknown) => Promise<unknown>;
+const toNobody = async () => undefined;
+
+beforeAll(async () => {
+  let listener!: (message: unknown, sender: unknown, respond: (value: unknown) => void) => void;
+  chrome.runtime.onMessage.addListener = (fn: typeof listener) => { listener = fn; };
+  Object.assign(chrome, { permissions: { contains: async () => true, request: async () => true } });
+  await import('../src/background');
+  toBackground = (message) =>
+    new Promise((resolve) => listener(message, { id: 'test-extension' }, resolve));
+});
+
+const settings = (serverUrl: string): SyncSettings => ({
+  serverUrl,
+  apiKey: 'k',
+  useGlobalPassphrase: true,
+  globalPassphrase: 'secret',
+  accountPassphrases: {}
+});
+
+let account = '';
+let accounts = 0;
+let engine: SyncEngine;
+
+beforeEach(async () => {
+  Object.assign(chrome.runtime, { sendMessage: toBackground });
+  vi.stubGlobal('fetch', fakeFetch);
+  await chrome.storage.local.remove(Object.keys(await chrome.storage.local.get(null)));
+  rows.clear();
+  posts = 0;
+  beforePost = null;
+  account = (accounts += 1).toString(16).padStart(64, '0');
+  await saveSyncSettings(settings(SERVER));
+  engine = new SyncEngine();
+  await engine.setPassphrase(account, 'secret');
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function edit(title: string): Promise<void> {
+  const workspace = await getWorkspace(account);
+  await saveWorkspace(account, {
+    ...workspace,
+    prompts: [{ id: title, title, content: title, createdAt: 1, updatedAt: 1 }]
+  } as never);
+}
+
+/** What the "Sync now" button does. */
+async function syncNow(): Promise<void> {
+  await engine.pull(account, { force: true });
+  const status = engine.getSyncStatus(account);
+  if (status !== 'error' && status !== 'conflict' && (await getSyncMeta(account)).dirty) {
+    await engine.pushNow(account);
+  }
+}
+
+async function synced(): Promise<void> {
+  await edit('first');
+  await syncNow();
+  await edit('second');
+  await syncNow();
+  expect(engine.getSyncStatus(account)).toBe('synced');
+  posts = 0;
+}
+
+describe('server data deleted', () => {
+  it('uploads again exactly once, then reports in sync', async () => {
+    await synced();
+    rows.clear();
+
+    await syncNow();
+
+    expect(posts).toBe(1);
+    expect(rows.has(account)).toBe(true);
+    expect(engine.getSyncStatus(account)).toBe('synced');
+  });
+
+  it('raises a conflict when another device uploaded first', async () => {
+    await edit('from the other device');
+    await syncNow();
+    const other = rows.get(account)!;
+    await synced();
+    rows.clear();
+    // The other device's upload lands between our 404 and our upload.
+    beforePost = async () => { rows.set(account, other); };
+
+    await syncNow();
+
+    expect(engine.getSyncStatus(account)).toBe('conflict');
+    expect(rows.get(account)).toEqual(other);
+  });
+
+  it('does not report in sync from local metadata alone', async () => {
+    await synced();
+    rows.clear();
+    const fresh = new SyncEngine();
+    await fresh.setPassphrase(account, 'secret');
+
+    await fresh.pushNow(account);
+    expect(fresh.getSyncStatus(account)).not.toBe('synced');
+    await fresh.pushNow(account);
+
+    expect(rows.has(account)).toBe(true);
+  });
+});
+
+describe('server holds older data', () => {
+  it('overwrites a restored server that is behind what was synced', async () => {
+    await edit('old');
+    await syncNow();
+    const backup = rows.get(account)!;
+    await edit('new');
+    await syncNow();
+    rows.set(account, backup);
+
+    await syncNow();
+
+    expect(rows.get(account)!.version).toBe((await getWorkspace(account)).version);
+    expect(engine.getSyncStatus(account)).toBe('synced');
+  });
+
+  it('marks a clean workspace dirty when local is newer than the synced server version', async () => {
+    await synced();
+    const server = rows.get(account)!;
+    const workspace = await getWorkspace(account);
+    await edit('third');
+    await chrome.storage.local.set({
+      [`sync_meta_${account}`]: { lastSyncedVersion: server.version, dirty: false }
+    });
+
+    await syncNow();
+
+    expect(rows.get(account)!.version).toBeGreaterThan(workspace.version);
+    expect(engine.getSyncStatus(account)).toBe('synced');
+  });
+
+  it('keeps a remote edit that is ahead of what was synced', async () => {
+    await synced();
+    const server = rows.get(account)!;
+    const remote = { ...server, version: server.version + 1, updatedAt: server.updatedAt + 1 };
+    rows.set(account, remote);
+    await edit('mine');
+    await edit('mine too');
+
+    await syncNow();
+    await engine.pushNow(account);
+
+    expect(engine.getSyncStatus(account)).toBe('conflict');
+    expect(rows.get(account)).toEqual(remote);
+  });
+});
+
+describe('server address', () => {
+  it('uploads everything to a new server', async () => {
+    await synced();
+    rows.clear();
+
+    await saveSyncSettings(settings('https://other.example'));
+
+    expect(await getSyncMeta(account)).toMatchObject({ lastSyncedVersion: 0, dirty: true });
+    expect((await getSyncMeta(account)).etag).toBeUndefined();
+    await syncNow();
+    expect(rows.has(account)).toBe(true);
+  });
+
+  it('raises no conflict when the new address has the same data', async () => {
+    await synced();
+    await saveSyncSettings(settings('http://192.168.0.2:3350'));
+
+    await syncNow();
+
+    expect(engine.getSyncStatus(account)).toBe('synced');
+  });
+
+  it('keeps the metadata when only a trailing slash changed', async () => {
+    await synced();
+    const before = await getSyncMeta(account);
+
+    await saveSyncSettings(settings(`${SERVER}/`));
+
+    expect(await getSyncMeta(account)).toEqual(before);
+  });
+});
+
+describe('sync_meta writer', () => {
+  it('keeps an edit made during a push dirty and uploads it next', async () => {
+    await edit('first');
+    beforePost = async () => {
+      beforePost = null;
+      await edit('during');
+    };
+
+    await engine.pushNow(account);
+    expect((await getSyncMeta(account)).dirty).toBe(true);
+    await engine.pushNow(account);
+
+    expect(posts).toBe(2);
+    expect((await getSyncMeta(account)).dirty).toBe(false);
+  });
+
+  it('still saves dirty when the background script does not answer', async () => {
+    Object.assign(chrome.runtime, { sendMessage: toNobody });
+
+    await markSyncDirty(account, 4);
+
+    expect(await getSyncMeta(account)).toEqual({ lastSyncedVersion: 0, dirty: true, localVersion: 4 });
+  });
+});
+
+describe('host permission', () => {
+  it.each([
+    ['https://sync.example:8443', 'https://sync.example/*'],
+    ['https://sync.example', 'https://sync.example/*'],
+    ['http://192.168.0.2:3350', 'http://192.168.0.2/*'],
+    ['https://sync.example/base/path', 'https://sync.example/*'],
+    ['not a url', null],
+    ['ftp://sync.example', null]
+  ])('turns %s into %s', (url, pattern) => {
+    expect(toPermissionPattern(url)).toBe(pattern);
+  });
+
+  it('accepts an older grant that includes the port', async () => {
+    const contains = async ([origin]: string[]) => origin === 'http://nas:3350/*';
+    expect(await hasServerPermission(contains, 'http://nas:3350')).toBe(true);
+  });
+
+  it('treats a rejected port pattern as not granted', async () => {
+    const contains = async ([origin]: string[]) => {
+      if (origin.includes(':3350')) throw new Error('Invalid match pattern');
+      return false;
+    };
+    expect(await hasServerPermission(contains, 'http://nas:3350')).toBe(false);
+  });
+
+  it('reports a rejected pattern as its own error', async () => {
+    Object.assign(chrome, {
+      permissions: {
+        contains: async () => { throw new Error('Invalid match pattern'); },
+        request: async () => false
+      }
+    });
+    const response = await toBackground({
+      action: 'SYNC_PULL', accountId: account, serverUrl: SERVER, apiKey: 'k'
+    });
+    Object.assign(chrome, { permissions: { contains: async () => true, request: async () => true } });
+
+    expect(response).toMatchObject({ success: false, error: 'permission_pattern_rejected' });
+  });
+});

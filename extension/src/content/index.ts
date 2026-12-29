@@ -78,7 +78,7 @@ import {
 import { installSidebarInspector } from './sidebarInspector';
 import { CHAT_DRAG_MIME, createProjectsPanel } from './ui/projectsPanel';
 
-const BUILD_MARKER = '2.2.3';
+const BUILD_MARKER = '2.2.4';
 const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;

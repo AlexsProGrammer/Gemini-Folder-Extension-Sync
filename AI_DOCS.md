@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.3 (Extension) / 0.2.2 (Backend)
+Version: 2.2.4 (Extension) / 0.2.3 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -8,7 +8,7 @@ Version: 2.2.3 (Extension) / 0.2.2 (Backend)
 | --- | --- | --- | --- |
 | `gemini_projects_v1` | `StoredState` | background (`src/background.ts`) | Legacy flat project/chat state; `getState`/`upsertProject`/`moveChat` read/write this. |
 | `workspace_${accountHash}` | `WorkspacePayload` (schema v3) | shared (`src/shared/storage.ts`) | Account-partitioned encrypted sync blob. Projects, prompts, assigned/pinned chats, tagMeta. Mutations serialized via `withWorkspaceLock()`. |
-| `sync_meta_${accountHash}` | `{ lastSyncedVersion, dirty, etag? }` | shared (`src/shared/storage.ts`) | Per-account sync metadata for `baseVersion` concurrency, offline conflict detection, and conditional `GET` (`If-None-Match`). |
+| `sync_meta_${accountHash}` | `{ lastSyncedVersion, dirty, etag?, localVersion? }` | written by `src/background.ts` (transitions in `src/shared/syncMeta.ts`) | Per-account sync metadata for `baseVersion` concurrency, offline conflict detection, and conditional `GET` (`If-None-Match`). |
 | `gp_ui_prefs_${accountHash}` | `{ projectsCollapsed, foldersCollapsed }` | shared (`src/shared/storage.ts`) | Device-local sidebar UI preferences (kept off the remote sync push path). |
 | `collapsed_folders_${accountHash}` | `string[]` | content (`src/content/index.ts`) | Per-account collapsed folder ids for the sidebar tree. |
 | `gemini_sync_settings` | `SyncSettings` | shared (`src/shared/storage.ts`) | Server URL, API key, opt-in disk passphrase flag (`rememberPassphraseOnDisk`). Legacy `gemini_sync_config` is deleted upon migration. |
@@ -31,6 +31,11 @@ Version: 2.2.3 (Extension) / 0.2.2 (Backend)
 - `saveWorkspace()` returns the written envelope IV; workspace mutators pass it on as `StoredState.revision`. The sidebar skips the `storage.onChanged` reload for a revision it has already applied.
 - `getWorkspace()` caches the last decrypted payload per account in memory, keyed by envelope IV and account identity.
 - Push order: debounce (750 ms), then compress and encrypt, then `SYNC_ENQUEUE_PUSH` with `delayMs: 0`. `flushPendingPushes()` ends the debounce early. A tab skips its push when `sync_meta` shows a newer local revision.
+- `SYNC_META_UPDATE` `{ accountId, update }` → `{ ok: true, meta } | { ok: false, error }`. `update.op`: `markDirty { localVersion? }`, `pushed { pushedVersion, etag?, currentVersion? }`, `adopted { version, localVersion?, etag? }`, `reset { lastSyncedVersion, localVersion? }` (sets `dirty`, drops `etag`). If the background does not answer, the content script only sets `dirty: true`.
+- Pull: `404` with a local workspace resets to `lastSyncedVersion: 0` and uploads. Server older than local: `reset` to the server version when `lastSyncedVersion` is higher, or equal and not dirty; when lower, leave it so the push gets `409`. Equal version with equivalent content is in sync even if dirty.
+- Status `synced` requires a server answer (push, `304`, or pull). A skipped push that has none from this session pulls first.
+- Saving a different server URL (normalized) cancels pending pushes and resets every local account.
+- Host permission pattern is `protocol//hostname/*` (`src/shared/serverOrigin.ts`); an older grant with a port is also accepted. A rejected pattern is error kind `permission_pattern_rejected`.
 - Response fold keys: `<conversationId>::id:<id>` or `<conversationId>::hash:<fnv1a>`, with `#<n>` appended to the 2nd and later responses that would share a key. Folding stops for the page (not persisted) after more than 5 automatic state changes of one response in 10 s.
 - `injectProjectInstructions(composer, systemPrompt, projectName)` / `removeProjectInstructions(composer)` — `src/content/prompts/injector.ts`.
 - `formatProjectInstructionPrefix(systemPrompt)` — `src/content/prompts/composer.ts`.

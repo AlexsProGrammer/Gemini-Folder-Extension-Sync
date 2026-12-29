@@ -1,4 +1,5 @@
 import { errorMessage, permissionsContains } from './shared/webext';
+import { hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
 
 type PermissionsRequestFn = (perms: { origins: string[] }) => Promise<boolean> | void;
 
@@ -80,11 +81,11 @@ function init(): void {
     return;
   }
 
-  const originPattern = `${origin}/*`;
+  const originPattern = toPermissionPattern(origin)!;
   originEl.textContent = originPattern;
   grantBtn.disabled = false;
 
-  void permissionsContains([originPattern])
+  void hasServerPermission(permissionsContains, origin)
     .then((alreadyGranted) => {
       if (alreadyGranted) {
         grantBtn.disabled = true;

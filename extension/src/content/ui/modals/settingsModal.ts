@@ -726,7 +726,7 @@ export function openSettingsModal(activeAccountId: string, activeAccountLabel: s
         showTestResult('Invalid API Key (401).', 'error');
       } else if (response.error === 'forbidden') {
         showTestResult('API key is not authorized for this account (403).', 'error');
-      } else if (response.error === 'permission_denied') {
+      } else if (response.error === 'permission_denied' || response.error === 'permission_pattern_rejected') {
         showTestResult(response.message || 'Host permission for sync server is not granted.', 'error');
       } else if (response.error === 'rate_limited') {
         showTestResult(response.message || 'Rate limited by sync server (429).', 'error');
