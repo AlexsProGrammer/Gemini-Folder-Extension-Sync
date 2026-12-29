@@ -792,20 +792,36 @@ export function renderProjectsSection(
   nativeChatsReady = false,
   activeConversationId: string | null = null
 ): string {
-  const childrenOf = (parentId: string | null): Project[] =>
-    projects
-      .filter((project) => (project.parentId ?? null) === parentId)
-      .sort((a, b) =>
-        Number(b.isPinned === true) - Number(a.isPinned === true) || a.sortIndex - b.sortIndex
-      );
+  // Group and sort once per render instead of filtering everything per project.
+  const childrenByParent = new Map<string | null, Project[]>();
+  for (const project of projects) {
+    const parentId = project.parentId ?? null;
+    const siblings = childrenByParent.get(parentId);
+    if (siblings) siblings.push(project);
+    else childrenByParent.set(parentId, [project]);
+  }
+  childrenByParent.forEach((siblings) =>
+    siblings.sort((a, b) =>
+      Number(b.isPinned === true) - Number(a.isPinned === true) || a.sortIndex - b.sortIndex
+    )
+  );
 
-  const chatsOf = (projectId: string): ChatRef[] =>
-    Array.from(chatIndex.values())
-      .filter((chat) => chat.projectId === projectId)
-      // Pinned chats always float to the top of their project/folder section.
-      .sort((a, b) =>
-        Number(b.isPinned === true) - Number(a.isPinned === true) || b.updatedAt - a.updatedAt
-      );
+  const chatsByProject = new Map<string, ChatRef[]>();
+  for (const chat of chatIndex.values()) {
+    if (!chat.projectId) continue;
+    const chats = chatsByProject.get(chat.projectId);
+    if (chats) chats.push(chat);
+    else chatsByProject.set(chat.projectId, [chat]);
+  }
+  // Pinned chats always float to the top of their project/folder section.
+  chatsByProject.forEach((chats) =>
+    chats.sort((a, b) =>
+      Number(b.isPinned === true) - Number(a.isPinned === true) || b.updatedAt - a.updatedAt
+    )
+  );
+
+  const childrenOf = (parentId: string | null): Project[] => childrenByParent.get(parentId) ?? [];
+  const chatsOf = (projectId: string): ChatRef[] => chatsByProject.get(projectId) ?? [];
 
   const renderChatRows = (
     project: Project,

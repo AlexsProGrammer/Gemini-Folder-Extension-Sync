@@ -33,11 +33,10 @@ const INSTRUCTIONS_ICON_SVG = `
 </svg>
 `;
 
-let observer: MutationObserver | null = null;
+let unsubscribePage: (() => void) | null = null;
 let currentButton: HTMLElement | null = null;
 let currentInstructionsButton: HTMLElement | null = null;
 let currentComposerRoot: HTMLElement | null = null;
-let injectDebounceTimer: number | null = null;
 let onClickHandler: (() => void) | null = null;
 let onInstructionsClick: (() => void) | null = null;
 let instructionsButtonVisible = false;
@@ -453,25 +452,9 @@ export function injectPromptButton(onClick: () => void) {
     tryInject();
 }
 
-function scheduleTryInject() {
-    if (injectDebounceTimer !== null) {
-        window.clearTimeout(injectDebounceTimer);
-    }
-    injectDebounceTimer = window.setTimeout(() => {
-        injectDebounceTimer = null;
-        tryInject();
-    }, INJECT_DEBOUNCE_MS);
-}
-
 function startObserver() {
-    if (observer) return;
-    observer = new MutationObserver((mutations) => {
-        const shouldCheck = mutations.some(m => m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0));
-        if (shouldCheck) {
-            scheduleTryInject();
-        }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
+    if (unsubscribePage) return;
+    unsubscribePage = subscribePageChanges(tryInject, INJECT_DEBOUNCE_MS);
 }
 
 function tryInject() {
@@ -666,6 +649,7 @@ function createAndInjectButton(container: HTMLElement, sibling: Element) {
  * Project system-prompt injection (auto-applied on blank conversations)
  * ------------------------------------------------------------------ */
 
+import { subscribePageChanges } from '../dom/pageObserver';
 import {
     PROJECT_INSTRUCTIONS_END_MARKER,
     PROJECT_INSTRUCTIONS_MARKER,

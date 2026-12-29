@@ -1,4 +1,5 @@
 import { getConversationId } from './anchors';
+import { subscribePageChanges } from './pageObserver';
 import { onSpaNavigation } from './spaNavigation';
 
 export interface ComposerObserverCallbacks {
@@ -179,8 +180,7 @@ export function initComposerObserver(callbacks: ComposerObserverCallbacks): Comp
     }, CHECK_DEBOUNCE_MS);
   }
 
-  const observer = new MutationObserver(scheduleCheck);
-  observer.observe(document.body, { childList: true, subtree: true });
+  const unsubscribePage = subscribePageChanges(check, CHECK_DEBOUNCE_MS);
 
   const onFocus = () => scheduleCheck();
   const onInput = () => scheduleCheck();
@@ -193,7 +193,7 @@ export function initComposerObserver(callbacks: ComposerObserverCallbacks): Comp
   return {
     stop: () => {
       disposed = true;
-      observer.disconnect();
+      unsubscribePage();
       unsubscribeSpa();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('input', onInput, true);

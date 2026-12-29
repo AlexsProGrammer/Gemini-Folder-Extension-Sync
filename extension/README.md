@@ -117,6 +117,10 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.2.3 — Page Responsiveness
+
+- **Faster clicks and calmer long chats:** Clicks outside the sidebar cost almost nothing, folded responses stay folded, and streaming answers cause less background work.
+
 ### v2.2.2 — Sidebar Freeze Fix
 
 - **No more freezes with many chats:** The sidebar rescan now does work in proportion to the number of chats instead of its square, and hidden tabs wait until you return before rescanning.

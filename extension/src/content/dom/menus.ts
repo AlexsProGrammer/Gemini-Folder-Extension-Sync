@@ -4,7 +4,8 @@ import {
   findChatRowElement,
   findSidebarRoot,
   getConversationId,
-  getConversationIdFromChatRow
+  getConversationIdFromChatRow,
+  SIDEBAR_SELECTOR
 } from './anchors';
 import { isMobileEnvironment } from '../../shared/env';
 
@@ -273,12 +274,13 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): ChatMe
     (event) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
-      const inSidebar = !!target.closest('nav, aside, [role="navigation"], [role="complementary"]');
-      if (inSidebar) {
+      const inSidebar = !!target.closest(SIDEBAR_SELECTOR);
+      // describeEl reads textContent, so only build it when it will be printed.
+      if (DEBUG && inSidebar) {
         log('pointerdown', describeEl(target));
       }
       if (!isChatKebabButton(target)) {
-        if (inSidebar) {
+        if (DEBUG && inSidebar) {
           log('not a kebab', describeEl(target.closest('button,[role="button"],div,[aria-label]') as HTMLElement));
         }
         return;
@@ -339,7 +341,7 @@ export function attachChatMenuEnhancer(options: ChatMenuEnhancerOptions): ChatMe
   // when the native menu cannot be opened.
   document.addEventListener('contextmenu', (event) => {
     const target = event.target as HTMLElement | null;
-    if (!target || !enhancerOptions) return;
+    if (!target || !enhancerOptions || !target.closest(SIDEBAR_SELECTOR)) return;
     const row = findChatRowFromTarget(target);
     if (!row || !isRowInSidebar(row)) return;
     const conversationId = getConversationIdFromActiveRow(target) || getConversationIdFromChatRow(row);
@@ -473,27 +475,30 @@ function positionMenuToAnchor(menuRoot: HTMLElement, anchorRect: DOMRect): void 
 }
 
 export function isChatKebabButton(el: HTMLElement): boolean {
+  // Cheapest checks first: this runs on every click anywhere on the page.
+  if (!el.closest(SIDEBAR_SELECTOR)) return false;
   const button = el.closest('button,[role="button"],div,[aria-label]') as HTMLElement | null;
-  if (!button) return false;
+  if (!button || !looksLikeMenuButton(button)) return false;
+
   const row = findChatRowFromTarget(button);
-  const rowHasConversation = Boolean(getConversationIdFromChatRow(row));
-  if (!isRowInChatsList(row)) {
-    // Fallback for newer sidebar layouts where the chats list container cannot
-    // be resolved: accept any row inside the sidebar that carries a chat id.
-    if (!rowHasConversation || !isRowInSidebar(row)) {
-      return false;
-    }
+  if (!getConversationIdFromChatRow(row)) return false;
+  // Newer sidebar layouts may not expose a chats list container, so any row
+  // inside the sidebar that carries a chat id is accepted as well.
+  return isRowInChatsList(row) || isRowInSidebar(row);
+}
+
+function looksLikeMenuButton(element: HTMLElement): boolean {
+  if (element.getAttribute('aria-haspopup') === 'menu' || element.getAttribute('aria-expanded') === 'true') {
+    return true;
   }
-  if (!rowHasConversation) {
-    return false;
+  const label = (element.getAttribute('aria-label') || element.getAttribute('title') || '').toLowerCase();
+  if (KEBAB_LABEL_TOKENS.some((token) => label.includes(token))) {
+    return true;
   }
-  const labelRaw = button.getAttribute('aria-label') || button.getAttribute('title') || '';
-  const label = labelRaw.toLowerCase();
-  const hasMenuAttr = button.getAttribute('aria-haspopup') === 'menu' || button.getAttribute('aria-expanded') === 'true';
-  const text = (button.textContent || '').trim();
-  const hasDots = text === '⋮' || text === '...' || text === '…';
-  const labelHit = KEBAB_LABEL_TOKENS.some((token) => label.includes(token));
-  return hasMenuAttr || hasDots || labelHit;
+  // textContent is only read inside real buttons, never on a large container.
+  if (!element.closest('button,[role="button"]')) return false;
+  const text = (element.textContent || '').trim();
+  return text === '⋮' || text === '...' || text === '…';
 }
 
 export function waitForMenuRoot(targetEl?: HTMLElement, maxFrames = 30): Promise<HTMLElement | null> {
@@ -509,7 +514,13 @@ export function waitForMenuRoot(targetEl?: HTMLElement, maxFrames = 30): Promise
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
         for (const node of Array.from(mutation.addedNodes)) {
-          const menu = findMenuFromNode(node);
+          // Items can be added to a menu container that is already mounted.
+          const parentMenu =
+            mutation.target instanceof Element
+              ? mutation.target.closest<HTMLElement>('[role="menu"], [role="listbox"]')
+              : null;
+          const menu =
+            findMenuFromNode(node) || (parentMenu && isGeminiChatMenu(parentMenu) ? parentMenu : null);
           if (menu) {
             resolveOnce(menu);
             return;
@@ -520,17 +531,22 @@ export function waitForMenuRoot(targetEl?: HTMLElement, maxFrames = 30): Promise
 
     observer.observe(document.body, { childList: true, subtree: true });
 
+    // The observer does the waiting. The DOM is only searched on the first frame
+    // (menu opened synchronously) and on the last one (menu revealed by an
+    // attribute change), with the document-wide walk as the final fallback.
     let frame = 0;
     const tick = () => {
       if (done) return;
-      const menuRoot = findBestMenuRoot(targetEl);
-      if (menuRoot) {
-        resolveOnce(menuRoot);
-        return;
+      if (frame === 0) {
+        const menuRoot = findBestMenuRoot(targetEl);
+        if (menuRoot) {
+          resolveOnce(menuRoot);
+          return;
+        }
       }
       frame += 1;
       if (frame >= maxFrames) {
-        resolveOnce(null);
+        resolveOnce(findBestMenuRoot(targetEl) || findBestMenuRoot(targetEl, true));
         return;
       }
       requestAnimationFrame(tick);
@@ -574,12 +590,15 @@ function collectSearchRoots(): (Document | ShadowRoot)[] {
   return roots;
 }
 
-function findBestMenuRoot(targetEl?: HTMLElement): HTMLElement | null {
-  const roots = collectSearchRoots();
+function findBestMenuRoot(targetEl?: HTMLElement, deep = false): HTMLElement | null {
+  const roots = deep ? collectSearchRoots() : [document];
+  const selector = deep
+    ? '[role="menu"], [role="listbox"]'
+    : '.cdk-overlay-container [role="listbox"], [role="menu"]';
   const candidates: HTMLElement[] = [];
 
   roots.forEach((root) => {
-    candidates.push(...Array.from(root.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"]')));
+    candidates.push(...Array.from(root.querySelectorAll<HTMLElement>(selector)));
   });
 
   const visibleCandidates = candidates.filter((menu) => isMenuRootVisible(menu) && isGeminiChatMenu(menu));

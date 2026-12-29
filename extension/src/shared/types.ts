@@ -120,6 +120,8 @@ export interface StoredState {
   projects: Project[];
   chatIndex: Record<string, ChatRef>;
   uiPrefs: UiPrefs;
+  /** Set on mutation results: the stored revision this state already reflects. */
+  revision?: string;
 }
 
 export interface UiState {

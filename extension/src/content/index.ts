@@ -24,6 +24,7 @@ import {
   SYNC_SETTINGS_KEY,
   upsertWorkspaceChatRefs,
   upsertWorkspaceProject,
+  withWorkspaceLock,
   workspaceToStoredState
 } from '../shared/storage';
 import {
@@ -77,7 +78,7 @@ import {
 import { installSidebarInspector } from './sidebarInspector';
 import { CHAT_DRAG_MIME, createProjectsPanel } from './ui/projectsPanel';
 
-const BUILD_MARKER = '2.2.2';
+const BUILD_MARKER = '2.2.3';
 const RESCAN_DELAY_MS = 350;
 const PANEL_READY_RETRY_MS = 120;
 const PANEL_READY_RETRY_LIMIT = 40;
@@ -125,6 +126,24 @@ let pendingNewChatProjectId: string | null = null;
 let pendingNewChatPreExistingIds: Set<string> | null = null;
 let composerObserver: { stop: () => void } | null = null;
 
+/** Revision of the last local save shown in the sidebar. */
+let appliedRevision: string | null = null;
+
+/**
+ * Reloads after the stored workspace changed, unless this tab wrote that
+ * revision itself and has already applied it.
+ */
+async function reloadAfterStorageChange(accountHash: string, newValue: unknown): Promise<void> {
+  const revision = (sanitizeStorageValue(newValue) as { iv?: string } | undefined)?.iv;
+  // The write lock is held until the save returns; then let its caller apply it.
+  await withWorkspaceLock(accountHash, async () => undefined);
+  await new Promise((resolve) => window.setTimeout(resolve, 0));
+  if (revision && revision === appliedRevision) return;
+  await loadInitialState();
+  applyNativeChatVisibility();
+  renderPanelIfChanged();
+}
+
 /**
  * Applies a mutation result (the derived runtime view of the account's
  * workspace) to the in-memory sidebar state.
@@ -132,6 +151,12 @@ let composerObserver: { stop: () => void } | null = null;
 function applyStoredState(next: StoredState): void {
   state.projects = next.projects;
   state.chatIndex = new Map(Object.entries(next.chatIndex));
+  if (next.revision) {
+    // A local save. Sidebar prefs are device-local and already current here;
+    // the copy inside the workspace may be older.
+    appliedRevision = next.revision;
+    return;
+  }
   state.uiPrefs = {
     projectsCollapsed: next.uiPrefs.projectsCollapsed === true,
     foldersCollapsed: next.uiPrefs.foldersCollapsed === true
@@ -251,7 +276,7 @@ function initWorkspaceSync(): void {
       .catch(() => undefined)
       .then(() => {
         applyNativeChatVisibility();
-        renderPanelIfChanged(true);
+        renderPanelIfChanged();
         scheduleRescan(0);
       });
   });
@@ -296,12 +321,9 @@ function initWorkspaceSync(): void {
 
     if (area === 'local') {
       if (changes[getWorkspaceKey(accountHash)]) {
-        loadInitialState()
-          .catch(() => undefined)
-          .then(() => {
-            applyNativeChatVisibility();
-            renderPanelIfChanged(true);
-          });
+        const change = changes[getWorkspaceKey(accountHash)] as { newValue?: unknown } | undefined;
+        reloadAfterStorageChange(accountHash, change?.newValue)
+          .catch((error) => console.warn('[gemini-projects] workspace reload failed', error));
       }
       if (changes[getLocalUiPrefsKey(accountHash)]) {
         getLocalUiPrefs(accountHash)
@@ -311,7 +333,7 @@ function initWorkspaceSync(): void {
               projectsCollapsed: prefs.projectsCollapsed === true,
               foldersCollapsed: prefs.foldersCollapsed === true
             };
-            renderPanelIfChanged(true);
+            renderPanelIfChanged();
           })
           .catch(() => undefined);
       }
@@ -854,7 +876,7 @@ function handleAccountChanged(event: Event): void {
     .catch(() => undefined)
     .then(() => {
       applyNativeChatVisibility();
-      renderPanelIfChanged(true);
+      renderPanelIfChanged();
       refreshSyncStatusBadge();
       scheduleRescan(0);
     });
@@ -1013,7 +1035,7 @@ function ensurePanel() {
       onMoveChatToProject: (conversationId, projectId) => handleMoveChat(conversationId, projectId),
       onAddSubfolder: (parentId) => {
         state.collapsedProjectIds.delete(parentId);
-        renderPanelIfChanged(true);
+        renderPanelIfChanged();
         panel?.openCreateModal(parentId);
       },
       onEditDetails: (project) => panel?.openWorkspaceDrawer(project),
@@ -1102,7 +1124,7 @@ async function handleSetChatPinned(conversationId: string, isPinned: boolean): P
   const existing = state.chatIndex.get(conversationId);
   if (existing && existing.isPinned !== isPinned) {
     state.chatIndex.set(conversationId, { ...existing, isPinned, updatedAt: Date.now() });
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
   }
   try {
     const accountHash = await resolveActiveAccountHash();
@@ -1112,7 +1134,7 @@ async function handleSetChatPinned(conversationId: string, isPinned: boolean): P
     // group); re-apply hiding right away so a chat inside a project/folder
     // never leaves its pin marker behind in the All list.
     applyNativeChatVisibility();
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
   } catch (error) {
     console.warn('[gemini-projects] setChatPinned failed', error);
   }
@@ -1195,7 +1217,11 @@ function syncNativeChatsFromDom(index: SidebarIndex) {
   if (persistedUpdates.length > 0) {
     resolveActiveAccountHash()
       .then((accountHash) => upsertWorkspaceChatRefs(accountHash, persistedUpdates))
-      .then((next) => applyStoredState(next))
+      .then((next) => {
+        applyStoredState(next);
+        applyNativeChatVisibility();
+        renderPanelIfChanged();
+      })
       .catch(() => undefined);
   }
 }
@@ -1247,7 +1273,7 @@ async function handleSaveProject(project: Project) {
     if (project.parentId) state.collapsedProjectIds.delete(project.parentId);
     if (project.kind === 'folder') state.collapsedProjectIds.delete(project.id);
     persistCollapsedFolders(getActiveAccountHash());
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
   } catch (error) {
     if (errorName(error) === 'VaultLockedError') {
       applyVaultLockedNotice();
@@ -1277,7 +1303,7 @@ function handleToggleProjectExpand(projectId: string) {
     state.collapsedProjectIds.add(projectId);
   }
   persistCollapsedFolders(getActiveAccountHash());
-  renderPanelIfChanged(true);
+  renderPanelIfChanged();
 }
 
 async function handleMoveProject(projectId: string, targetParentId: string | null) {
@@ -1303,7 +1329,7 @@ async function handleMoveProject(projectId: string, targetParentId: string | nul
     const stored = await upsertWorkspaceProject(accountHash, next);
     applyStoredState(stored);
     persistCollapsedFolders(getActiveAccountHash());
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
     panel?.showToast('Project moved');
   } catch (error) {
     console.error('[gemini-projects] project move failed:', errorMessage(error), '\n', errorStack(error));
@@ -1321,7 +1347,9 @@ function handleNewChatInProject(projectId: string): void {
   savePendingNewChat(projectId, pendingNewChatPreExistingIds);
   state.collapsedProjectIds.delete(projectId);
   persistCollapsedFolders(getActiveAccountHash());
-  renderPanelIfChanged(true);
+  renderPanelIfChanged();
+  // The pending project is not part of the render key.
+  refreshInstructionsButton();
   navigateToNewChat();
   panel?.showToast('Opening new chat in project…');
 }
@@ -1345,7 +1373,7 @@ async function handleToggleProjectPin(projectId: string, isPinned: boolean) {
     const accountHash = await resolveActiveAccountHash();
     const next = await setWorkspaceProjectPinned(accountHash, projectId, isPinned);
     applyStoredState(next);
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
   } catch (error) {
     console.error('[gemini-projects] pin toggle failed:', errorMessage(error), '\n', errorStack(error));
     panel?.showToast('Could not update pin. Details in the console.');
@@ -1361,7 +1389,7 @@ function handleToggleCollapse(section: 'projects' | 'folders', collapsed: boolea
   resolveActiveAccountHash()
     .then((accountHash) => setLocalUiPrefs(accountHash, { [section === 'projects' ? 'projectsCollapsed' : 'foldersCollapsed']: collapsed }))
     .catch((error) => console.warn('[gemini-projects] ui prefs persist failed', error));
-  renderPanelIfChanged(true);
+  renderPanelIfChanged();
 }
 
 async function handleDeleteProject(projectId: string) {
@@ -1372,7 +1400,7 @@ async function handleDeleteProject(projectId: string) {
     state.collapsedProjectIds.delete(projectId);
     persistCollapsedFolders(getActiveAccountHash());
     applyNativeChatVisibility();
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
   } catch (error) {
     console.error('[gemini-projects] delete project failed:', errorMessage(error), '\n', errorStack(error));
     panel?.showToast('Could not delete. Details in the console.');
@@ -1390,7 +1418,7 @@ async function handleMoveChat(conversationId: string, projectId: string | null) 
       persistCollapsedFolders(getActiveAccountHash());
     }
     applyNativeChatVisibility();
-    renderPanelIfChanged(true);
+    renderPanelIfChanged();
   } catch (error) {
     console.error('[gemini-projects] chat move failed:', errorMessage(error), '\n', errorStack(error));
   }
@@ -1498,10 +1526,11 @@ function nodeHasConversationLink(node: Node): boolean {
   return Boolean(Array.from(node.querySelectorAll<HTMLAnchorElement>('a[href]')).find((link) => getLinkConversationId(link)));
 }
 
-function renderPanelIfChanged(force = false) {
+/** Renders only when something visible changed; clear `lastRenderKey` to force it. */
+function renderPanelIfChanged() {
   if (!panel) return;
   const key = getRenderKey();
-  if (!force && key === lastRenderKey) return;
+  if (key === lastRenderKey) return;
   lastRenderKey = key;
   panel.render(state);
   refreshInstructionsButton();

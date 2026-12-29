@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.3 (Extension) / 0.2.2 (Backend) — Page Responsiveness
+
+- **Fast clicks in long chats:** A click or right-click outside the sidebar no longer searches the conversation for a chat ID.
+- **No more folding loop:** The fold button is no longer counted as part of the response, so folded answers stay folded. Two responses that share an ID now fold separately, and folding switches itself off for the page if a response keeps flipping.
+- **Less work while you use the page:** Menus are found without searching the whole document on every frame, the sidebar renders only when something visible changed, and three page-wide observers were merged into one.
+- **Cheaper sync:** A burst of edits is encrypted once after it ends, the decrypted workspace is cached in memory, byte copies are faster, and server payloads are no longer serialized for disabled debug logs.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.2 (Extension) / 0.2.1 (Backend) — Sidebar Freeze Fix
 
 - **No more sidebar freezes with many chats:** A sidebar rescan now counts the chat links once instead of searching the whole list again for every chat. This removes the known cause of the browser's "stop this extension" prompt.

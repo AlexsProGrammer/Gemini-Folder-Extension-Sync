@@ -25,6 +25,19 @@ export class PayloadTooLargeError extends Error {
   }
 }
 
+/**
+ * Copies bytes into this compartment. Firefox can hand content scripts typed
+ * arrays from the page realm; if the engine refuses the native copy, fall back
+ * to reading them element by element.
+ */
+function copyBytes(source: Uint8Array): Uint8Array {
+  try {
+    return new Uint8Array(source);
+  } catch {
+    return new Uint8Array(Array.from(source));
+  }
+}
+
 async function readStreamToUint8Array(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -33,7 +46,7 @@ async function readStreamToUint8Array(stream: ReadableStream<Uint8Array>): Promi
     const { done, value } = await reader.read();
     if (done) break;
     if (value && value.byteLength > 0) {
-      const local = new Uint8Array(Array.from(value));
+      const local = copyBytes(value);
       chunks.push(local);
       total += local.byteLength;
     }
@@ -72,7 +85,7 @@ async function compressPayloadBytes(jsonBytes: Uint8Array): Promise<Uint8Array> 
 
 async function decompressPayloadBytes(rawBuffer: ArrayBuffer): Promise<string> {
   // Copy out of any Firefox Xray-wrapped ArrayBuffer into current compartment first.
-  const bytes = new Uint8Array(Array.from(new Uint8Array(rawBuffer)));
+  const bytes = copyBytes(new Uint8Array(rawBuffer));
   if (bytes.byteLength === 0) {
     throw new Error('Decrypted payload is empty.');
   }
@@ -113,18 +126,15 @@ function getSubtle(): SubtleCrypto {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  // Firefox content scripts see crypto.subtle through an Xray wrapper, so the
-  // ArrayBuffers it returns live in the page realm. Calling typed-array
-  // prototype methods (.subarray/.slice) on views over such buffers throws
-  // 'Permission denied to access property "constructor"' at the engine's
-  // security check. Element/index reads ARE safe, so copy the bytes into this
-  // compartment with Array.from first, then chunk over the plain array.
-  // Verified on Firefox 158: subarray/slice throw, Array.from + slice works.
-  const local = Array.from(bytes);
+  // Firefox content scripts see crypto.subtle through an Xray wrapper, where
+  // .subarray/.slice on page-realm views throw. Copy into this compartment
+  // first; the views taken from the copy are safe.
+  const local = copyBytes(bytes);
   let binary = '';
   const chunkSize = 0x8000;
   for (let offset = 0; offset < local.length; offset += chunkSize) {
-    binary += String.fromCharCode(...local.slice(offset, offset + chunkSize));
+    const chunk = local.subarray(offset, offset + chunkSize);
+    binary += String.fromCharCode.apply(null, chunk as unknown as number[]);
   }
   return btoa(binary);
 }

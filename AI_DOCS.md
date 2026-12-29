@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.2 (Extension) / 0.2.1 (Backend)
+Version: 2.2.3 (Extension) / 0.2.2 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -27,6 +27,11 @@ Version: 2.2.2 (Extension) / 0.2.1 (Backend)
 ## Content-script hooks
 
 - `initComposerObserver(callbacks)` — `src/content/dom/composerObserver.ts`. `onNewChatReady(composer)` fires once per blank conversation; `onConversationChanged(id|null)` on navigation. Never fires for conversations with user turns.
+- `subscribePageChanges(callback, delayMs)` — `src/content/dom/pageObserver.ts`. One shared body `MutationObserver` (composer observer, prompt button, account watcher); skips batches that only change `model-response` content while an answer streams. Returns an unsubscribe function.
+- `saveWorkspace()` returns the written envelope IV; workspace mutators pass it on as `StoredState.revision`. The sidebar skips the `storage.onChanged` reload for a revision it has already applied.
+- `getWorkspace()` caches the last decrypted payload per account in memory, keyed by envelope IV and account identity.
+- Push order: debounce (750 ms), then compress and encrypt, then `SYNC_ENQUEUE_PUSH` with `delayMs: 0`. `flushPendingPushes()` ends the debounce early. A tab skips its push when `sync_meta` shows a newer local revision.
+- Response fold keys: `<conversationId>::id:<id>` or `<conversationId>::hash:<fnv1a>`, with `#<n>` appended to the 2nd and later responses that would share a key. Folding stops for the page (not persisted) after more than 5 automatic state changes of one response in 10 s.
 - `injectProjectInstructions(composer, systemPrompt, projectName)` / `removeProjectInstructions(composer)` — `src/content/prompts/injector.ts`.
 - `formatProjectInstructionPrefix(systemPrompt)` — `src/content/prompts/composer.ts`.
 - Synthetic events dispatched for programmatic composer writes: `beforeinput`, `input`, `change` (all `bubbles: true`).

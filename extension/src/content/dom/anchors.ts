@@ -1,6 +1,9 @@
 import type { SidebarIndex } from './nativeChats';
 
 const PROJECTS_HOST_ID = 'gemini-projects-host';
+/** Containers that can hold Gemini's chat list. Checked before any costly row lookup. */
+export const SIDEBAR_SELECTOR =
+  'bard-sidenav, side-nav, mat-sidenav, nav, aside, [role="navigation"], [role="complementary"]';
 const OVERLAY_HOST_ID = 'gemini-projects-overlay';
 const GEMS_SECTION_LABELS_EN = ['Gem', 'Gems'];
 const CHATS_SECTION_LABELS_EN = ['Chats', 'Recent', 'Recents', 'Recent chats'];
@@ -651,6 +654,11 @@ export function getConversationIdFromChatRow(row: Element | null): string | null
   const datasetId = element.dataset?.conversationId || element.dataset?.id;
   if (datasetId) {
     return datasetId;
+  }
+  // The deep and title searches walk the whole subtree; outside the sidebar that
+  // subtree can be an entire conversation.
+  if (!element.closest(SIDEBAR_SELECTOR)) {
+    return null;
   }
   const deep = findConversationIdDeep(element);
   if (deep) {

@@ -1,4 +1,5 @@
 import { getAccountIdHash, resolveStableAccountRawIdentifier } from '../shared/account';
+import { subscribePageChanges } from './dom/pageObserver';
 import { onSpaNavigation } from './dom/spaNavigation';
 
 export const ACCOUNT_CHANGED_EVENT = 'gemini-workspace:account-changed';
@@ -14,7 +15,7 @@ const PROFILE_OBSERVER_TIMEOUT_MS = 15_000;
 let currentHash: string | null = null;
 let hasResolved = false;
 let initialized = false;
-let profileObserver: MutationObserver | null = null;
+let unsubscribeProfile: (() => void) | null = null;
 let profileObserverTimeout: number | null = null;
 let reevaluateTimer: number | null = null;
 
@@ -31,8 +32,8 @@ function dispatchAccountChanged(previousHash: string | null, newHash: string): v
 }
 
 function stopProfileObserver(): void {
-  profileObserver?.disconnect();
-  profileObserver = null;
+  unsubscribeProfile?.();
+  unsubscribeProfile = null;
   if (profileObserverTimeout !== null) {
     window.clearTimeout(profileObserverTimeout);
     profileObserverTimeout = null;
@@ -57,22 +58,25 @@ export async function resolveActiveAccountHash(): Promise<string> {
   return hash;
 }
 
+function reevaluate(): void {
+  void resolveActiveAccountHash().catch((error) =>
+    console.warn('[gemini-projects] account re-evaluation failed', error)
+  );
+}
+
 function scheduleReevaluate(): void {
   if (reevaluateTimer !== null) return;
   reevaluateTimer = window.setTimeout(() => {
     reevaluateTimer = null;
-    void resolveActiveAccountHash().catch((error) =>
-      console.warn('[gemini-projects] account re-evaluation failed', error)
-    );
+    reevaluate();
   }, REEVALUATE_DELAY_MS);
 }
 
 function observeProfileContainers(): void {
   stopProfileObserver();
-  profileObserver = new MutationObserver(() => scheduleReevaluate());
-  // The account switcher lives inside Gemini's persistent header; observing
-  // the body subtree during boot catches it until a real email resolves.
-  profileObserver.observe(document.body, { childList: true, subtree: true });
+  // The account switcher lives inside Gemini's persistent header; watching the
+  // page during boot catches it until a real email resolves.
+  unsubscribeProfile = subscribePageChanges(reevaluate, REEVALUATE_DELAY_MS);
   profileObserverTimeout = window.setTimeout(() => {
     stopProfileObserver();
   }, PROFILE_OBSERVER_TIMEOUT_MS);

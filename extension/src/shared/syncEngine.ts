@@ -237,6 +237,23 @@ function formatSyncErrorMessage(error: SyncErrorKind, status?: number, message?:
   }
 }
 
+/** What a debug log needs from a server response, without serializing the payload. */
+function summarizeResponse(response: {
+  success: boolean;
+  error?: string;
+  status?: number;
+  data?: unknown;
+  serverState?: { ciphertext: string };
+}): { success: boolean; error?: string; status?: number; payloadSize?: number } {
+  const blob = (response.data ?? response.serverState) as { ciphertext?: string } | undefined;
+  return {
+    success: response.success,
+    error: response.error,
+    status: response.status,
+    payloadSize: blob?.ciphertext?.length
+  };
+}
+
 export class SyncEngine {
   /** Ephemeral CryptoKey cache, keyed by account hash. Never persisted. */
   private keys = new Map<string, CryptoKey>();
@@ -253,6 +270,8 @@ export class SyncEngine {
   private activeEnqueueSeqs = new Map<string, Set<number>>();
   private pendingEncryptDispatches = new Set<Promise<void>>();
   private activeEnqueuePromises = new Set<Promise<void>>();
+  /** Ends the debounce wait of a snapshot that is not yet encrypted. */
+  private debounceWakers = new Map<string, () => void>();
   private inFlightPulls = new Map<string, Promise<void>>();
   private online = isOnline();
   private coordChannel: BroadcastChannel | null = null;
@@ -426,6 +445,7 @@ export class SyncEngine {
   /** Immediately executes a push for the given account (canceling any pending debounce/retry timers). */
   async pushNow(accountHash: string): Promise<void> {
     if (!accountHash) return;
+    this.cancelWaitingSnapshot(accountHash);
     const existingTimer = this.pushTimers.get(accountHash);
     if (existingTimer !== undefined) {
       window.clearTimeout(existingTimer);
@@ -485,6 +505,9 @@ export class SyncEngine {
     // signal background.ts to drain already-enqueued encrypted envelopes.
     void requestFlushPendingPushes();
 
+    // Snapshots still waiting out their debounce are encrypted right away.
+    Array.from(this.debounceWakers.values()).forEach((wake) => wake());
+
     // Wait for any in-flight snapshot encryption to dispatch SYNC_ENQUEUE_PUSH
     // (e.g. immediately after backup importData() -> saveWorkspace()), then
     // trigger a second flush so background.ts drains those immediately too.
@@ -502,6 +525,30 @@ export class SyncEngine {
       ...Array.from(this.inFlightPushes.values()),
       ...Array.from(this.activeEnqueuePromises)
     ]);
+  }
+
+  /** Resolves after the debounce, or as soon as the wait is woken. */
+  private waitForDebounce(accountHash: string, delayMs: number): Promise<void> {
+    this.debounceWakers.get(accountHash)?.();
+    return new Promise((resolve) => {
+      const wake = () => {
+        window.clearTimeout(timer);
+        if (this.debounceWakers.get(accountHash) === wake) {
+          this.debounceWakers.delete(accountHash);
+        }
+        resolve();
+      };
+      const timer = window.setTimeout(wake, delayMs);
+      this.debounceWakers.set(accountHash, wake);
+    });
+  }
+
+  /** Drops a snapshot that has not been encrypted yet; a direct push replaces it. */
+  private cancelWaitingSnapshot(accountHash: string): void {
+    const wake = this.debounceWakers.get(accountHash);
+    if (!wake) return;
+    this.enqueueSeq.set(accountHash, (this.enqueueSeq.get(accountHash) ?? 0) + 1);
+    wake();
   }
 
   private async executePush(accountHash: string): Promise<void> {
@@ -592,8 +639,7 @@ export class SyncEngine {
 
     const task = (async () => {
       try {
-        const key = this.keys.get(accountHash);
-        if (!key) return;
+        if (!this.keys.has(accountHash)) return;
         if (!this.online) {
           this.setStatus(accountHash, 'offline');
           return;
@@ -605,7 +651,30 @@ export class SyncEngine {
           return;
         }
 
+        if (this.enqueueSeq.get(accountHash) !== seq) {
+          return;
+        }
+        this.setStatus(accountHash, 'syncing');
+
+        // Debounce first, so a burst of edits is compressed and encrypted once.
+        // The workspace is already saved and marked dirty.
+        await this.waitForDebounce(accountHash, delayMs);
+        const key = this.keys.get(accountHash);
+        if (this.enqueueSeq.get(accountHash) !== seq || !key || this.pausedAccounts.has(accountHash)) {
+          return;
+        }
+        if (!this.online) {
+          this.setStatus(accountHash, 'offline');
+          return;
+        }
+
         const meta = await getSyncMeta(accountHash);
+        if ((meta.localVersion ?? 0) > snapshot.version) {
+          // Another tab saved a newer revision and pushes it itself.
+          removeActiveSeq();
+          this.reconcileExternalSyncMeta(accountHash, meta);
+          return;
+        }
         const { ciphertext, iv } = await encryptWorkspace(snapshot, key);
         if (this.enqueueSeq.get(accountHash) !== seq) {
           return;
@@ -619,8 +688,7 @@ export class SyncEngine {
           updatedAt: snapshot.updatedAt
         };
 
-        this.setStatus(accountHash, 'syncing');
-        const responsePromise = requestEnqueuedPush(config, accountHash, envelope, delayMs);
+        const responsePromise = requestEnqueuedPush(config, accountHash, envelope, 0);
         markDispatched();
         const response = await responsePromise;
         removeActiveSeq();
@@ -782,7 +850,7 @@ export class SyncEngine {
 
       debugLog(`runPush: sending payload (version: ${localState.version}, baseVersion: ${meta.lastSyncedVersion}, updatedAt: ${localState.updatedAt})`);
       const response = await requestRemotePush(config, accountHash, envelope);
-      debugLog('runPush: response received:', JSON.stringify(response));
+      debugLog('runPush: response received:', summarizeResponse(response));
       if (response.success && 'superseded' in response && response.superseded) {
         return;
       }
@@ -875,7 +943,7 @@ export class SyncEngine {
       ]);
       const ifNoneMatch = localExists && preMeta.etag ? preMeta.etag : undefined;
       const response = await requestRemotePull(config, accountHash, ifNoneMatch);
-      debugLog('runPull: response received:', JSON.stringify(response));
+      debugLog('runPull: response received:', summarizeResponse(response));
 
       if (!response.success) {
         if (response.error === 'not_found') {
@@ -1057,6 +1125,7 @@ export class SyncEngine {
       }
       this.clearPushRetryTimer(accountHash);
       this.pendingRepush.delete(accountHash);
+      this.cancelWaitingSnapshot(accountHash);
       await requestCancelPendingPush(accountHash);
 
       await withWorkspaceLock(accountHash, async () => {

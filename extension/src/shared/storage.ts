@@ -362,6 +362,12 @@ function notifyVaultLocked(accountHash: string): void {
   }
 }
 
+/**
+ * Last decrypted workspace per account. Valid while the stored envelope keeps
+ * the same IV. Kept as JSON so every reader gets its own mutable copy.
+ */
+const workspaceCache = new Map<string, { iv: string; rawIdentifier: string; json: string }>();
+
 async function getWorkspaceUnlocked(accountHash: string, insideLock: boolean): Promise<WorkspacePayload> {
   const key = getWorkspaceKey(accountHash);
   const result = await storageLocalGet<Record<string, unknown>>([key]);
@@ -370,9 +376,16 @@ async function getWorkspaceUnlocked(accountHash: string, insideLock: boolean): P
   if (raw !== undefined && raw !== null) {
     try {
       const rawIdentifier = await requireRawIdentifier(accountHash);
+      const iv = isLocalVaultEnvelope(raw) ? raw.iv : null;
+      const cached = workspaceCache.get(accountHash);
+      if (cached && cached.iv === iv && cached.rawIdentifier === rawIdentifier) {
+        return JSON.parse(cached.json) as WorkspacePayload;
+      }
       const opened = await openWorkspaceEnvelope(accountHash, rawIdentifier, raw);
       if (opened) {
-        return normalizeWorkspacePayload(opened.payload, accountHash);
+        const payload = normalizeWorkspacePayload(opened.payload, accountHash);
+        if (iv) workspaceCache.set(accountHash, { iv, rawIdentifier, json: JSON.stringify(payload) });
+        return payload;
       }
       throw new Error('Workspace partition was empty.');
     } catch (error) {
@@ -426,8 +439,8 @@ async function existingVaultMeta(accountHash: string): Promise<VaultMeta | undef
   return undefined;
 }
 
-/** Seals and persists the encrypted workspace envelope for an account. */
-async function writeWorkspaceEnvelope(accountHash: string, payload: WorkspacePayload): Promise<void> {
+/** Seals and persists the encrypted workspace envelope; returns its IV. */
+async function writeWorkspaceEnvelope(accountHash: string, payload: WorkspacePayload): Promise<string> {
   // parseWorkspace is the Xray-safe validator: it never touches the
   // prototype chain of the (possibly cross-compartment) input.
   const validated = parseWorkspace(payload);
@@ -435,6 +448,12 @@ async function writeWorkspaceEnvelope(accountHash: string, payload: WorkspacePay
   const meta = await existingVaultMeta(accountHash);
   const envelope = await sealWorkspaceEnvelope(accountHash, rawIdentifier, validated, meta);
   await storageLocalSet({ [getWorkspaceKey(accountHash)]: envelope });
+  workspaceCache.set(accountHash, {
+    iv: envelope.iv,
+    rawIdentifier,
+    json: JSON.stringify(normalizeWorkspacePayload(validated, accountHash))
+  });
+  return envelope.iv;
 }
 
 export function getLocalUiPrefsKey(accountHash: string): string {
@@ -474,7 +493,8 @@ function pruneWorkspaceChats(chats: Record<string, ChatRef> | undefined): Record
   return pruned;
 }
 
-export async function saveWorkspace(accountHash: string, data: WorkspacePayload): Promise<void> {
+/** Returns the revision (envelope IV) that was written. */
+export async function saveWorkspace(accountHash: string, data: WorkspacePayload): Promise<string> {
   const next: WorkspacePayload = {
     ...data,
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
@@ -484,9 +504,10 @@ export async function saveWorkspace(accountHash: string, data: WorkspacePayload)
     chats: pruneWorkspaceChats(data.chats)
   };
   const validated = normalizeWorkspacePayload(next, accountHash);
-  await writeWorkspaceEnvelope(accountHash, validated);
+  const revision = await writeWorkspaceEnvelope(accountHash, validated);
   await markSyncDirty(accountHash, validated.version);
   notifyWorkspaceSaved(accountHash, validated);
+  return revision;
 }
 
 /**
@@ -966,8 +987,9 @@ export function updateProjectMetadata(
  * ------------------------------------------------------------------ */
 
 /** Derives the flat runtime view the sidebar renders from a workspace. */
-export function workspaceToStoredState(workspace: WorkspacePayload): StoredState {
+export function workspaceToStoredState(workspace: WorkspacePayload, revision?: string): StoredState {
   return {
+    ...(revision ? { revision } : {}),
     schemaVersion: CURRENT_SCHEMA_VERSION,
     projects: Object.values(workspace.projects),
     chatIndex: { ...(workspace.chats ?? {}) },
@@ -985,8 +1007,8 @@ export function upsertWorkspaceProject(
     workspace.projects[project.id] = existing
       ? { ...existing, ...project, updatedAt: project.updatedAt ?? Date.now() }
       : project;
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1002,8 +1024,8 @@ export function setWorkspaceProjectPinned(
       throw new Error('Project not found');
     }
     workspace.projects[projectId] = { ...project, isPinned, updatedAt: Date.now() };
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1041,8 +1063,8 @@ export function deleteWorkspaceProject(
       }
     });
 
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1074,8 +1096,8 @@ export function moveWorkspaceChat(
         lastUrl: normalizeCanonicalChatUrl(existing?.lastUrl || metadata?.lastUrl, conversationId)
       };
     }
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1103,8 +1125,8 @@ export function setWorkspaceChatPinned(
         lastUrl: normalizeCanonicalChatUrl(existing?.lastUrl, conversationId)
       };
     }
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1132,8 +1154,8 @@ export function upsertWorkspaceChatRefs(
         lastUrl: normalizeCanonicalChatUrl(chat.lastUrl ?? existing?.lastUrl, chat.conversationId)
       };
     });
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1144,8 +1166,8 @@ export function updateWorkspaceUiPrefs(
   return withWorkspaceLock(accountHash, async () => {
     const workspace = await getWorkspaceUnlocked(accountHash, true);
     workspace.uiPrefs = { ...normalizeUiPrefs(workspace.uiPrefs), ...prefs };
-    await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace);
+    const revision = await saveWorkspace(accountHash, workspace);
+    return workspaceToStoredState(workspace, revision);
   });
 }
 

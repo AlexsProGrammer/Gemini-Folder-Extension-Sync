@@ -22,6 +22,9 @@ const PERSIST_DELAY_MS = 180;
 const SCAN_DEBOUNCE_MS = 350;
 const SETTLE_SCAN_DELAY_MS = 600;
 const MAX_SETTLE_ATTEMPTS = 6;
+/** Safety stop: more automatic state changes than this per response means a loop. */
+const MAX_STATE_CHANGES = 5;
+const STATE_CHANGE_WINDOW_MS = 10_000;
 
 const RESPONSE_ROOT_SELECTORS = [
   'main model-response',
@@ -78,6 +81,7 @@ interface RuntimeState {
   ephemeralKeyByRoot: WeakMap<HTMLElement, string>;
   ephemeralFoldedRoots: WeakSet<HTMLElement>;
   nextEphemeralId: number;
+  historyByRoot: WeakMap<HTMLElement, { state: string; changes: number[] }>;
   currentConversationId: string | null;
   pendingAddedKeys: Set<string>;
   pendingRemovedKeys: Set<string>;
@@ -106,6 +110,7 @@ const runtime: RuntimeState = {
   ephemeralKeyByRoot: new WeakMap<HTMLElement, string>(),
   ephemeralFoldedRoots: new WeakSet<HTMLElement>(),
   nextEphemeralId: 1,
+  historyByRoot: new WeakMap<HTMLElement, { state: string; changes: number[] }>(),
   currentConversationId: null,
   pendingAddedKeys: new Set<string>(),
   pendingRemovedKeys: new Set<string>(),
@@ -163,12 +168,24 @@ function attachObserverTarget(): void {
     return;
   }
   runtime.observer?.disconnect();
-  runtime.observer = new MutationObserver(() => {
+  runtime.observer = new MutationObserver((mutations) => {
+    if (mutations.every(isOwnMutation)) return;
     clearSettleTimer(true);
     scheduleScan();
   });
   runtime.observedTarget = target;
   runtime.observer.observe(target, { childList: true, subtree: true });
+}
+
+function isOwnButton(node: Node): boolean {
+  const element = node instanceof Element ? node : node.parentElement;
+  return Boolean(element?.closest(`.${BUTTON_CLASS}`));
+}
+
+/** True for changes caused by adding, removing or relabelling our toggle button. */
+function isOwnMutation(mutation: MutationRecord): boolean {
+  if (isOwnButton(mutation.target)) return true;
+  return [...mutation.addedNodes, ...mutation.removedNodes].every(isOwnButton);
 }
 
 function startObservers(): void {
@@ -243,6 +260,7 @@ function scheduleScan(): void {
 
 function renderResponseFolding(): void {
   const candidates = collectCandidates();
+  disambiguateKeys(candidates);
   const seenRoots = new Set<HTMLElement>();
 
   for (const candidate of candidates) {
@@ -253,6 +271,7 @@ function renderResponseFolding(): void {
 
     if (!isFoldable(candidate.content)) {
       clearRootUi(candidate.root);
+      if (!noteState(candidate.root, 'none')) return;
       continue;
     }
 
@@ -274,6 +293,7 @@ function renderResponseFolding(): void {
       collapsed = runtime.foldState.has(candidate.key);
     }
     applyCollapsedState(candidate.content, button, collapsed);
+    if (!noteState(candidate.root, collapsed ? 'folded' : 'open')) return;
   }
 
   for (const root of Array.from(runtime.observedRoots)) {
@@ -300,6 +320,45 @@ function renderResponseFolding(): void {
     }
   } else {
     clearSettleTimer(!hasEphemeral);
+  }
+}
+
+/** Returns false when folding had to stop because a response keeps flipping. */
+function noteState(root: HTMLElement, state: 'none' | 'open' | 'folded'): boolean {
+  const history = runtime.historyByRoot.get(root);
+  if (!history) {
+    runtime.historyByRoot.set(root, { state, changes: [] });
+    return true;
+  }
+  if (history.state === state) return true;
+
+  const now = Date.now();
+  history.state = state;
+  history.changes = history.changes.filter((time) => now - time < STATE_CHANGE_WINDOW_MS);
+  history.changes.push(now);
+  if (history.changes.length <= MAX_STATE_CHANGES) return true;
+
+  // Stops folding for this page only; the persisted feature flag stays untouched.
+  runtime.tripped = true;
+  stopRuntime();
+  removeInjectedUi();
+  removeStyle();
+  // eslint-disable-next-line no-console
+  console.warn('[gp-response-folding] stopped on this page: a response kept changing state');
+  return false;
+}
+
+/** Two responses below one shared ancestor id would otherwise fold together. */
+function disambiguateKeys(candidates: ResponseCandidate[]): void {
+  const inDocumentOrder = [...candidates].sort((a, b) =>
+    a.root.compareDocumentPosition(b.root) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+  );
+  const counts = new Map<string, number>();
+  for (const candidate of inDocumentOrder) {
+    const position = (counts.get(candidate.key) ?? 0) + 1;
+    counts.set(candidate.key, position);
+    // The first keeps the plain key, so folds saved earlier stay valid.
+    if (position > 1) candidate.key = `${candidate.key}#${position}`;
   }
 }
 
@@ -365,7 +424,7 @@ function collectCandidates(): ResponseCandidate[] {
       continue;
     }
 
-    const textLen = normalizeText(content.textContent || '').length;
+    const textLen = responseText(content).length;
     const prevLen = runtime.lastLengthByRoot.get(root);
     runtime.lastLengthByRoot.set(root, textLen);
 
@@ -421,7 +480,7 @@ function pickBestContentNode(root: HTMLElement): HTMLElement | null {
       continue;
     }
 
-    const text = normalizeText(node.textContent || '');
+    const text = responseText(node);
     const score = text.length;
     if (score < runtime.minTextLength) {
       continue;
@@ -436,7 +495,7 @@ function pickBestContentNode(root: HTMLElement): HTMLElement | null {
 }
 
 function isFoldable(content: HTMLElement): boolean {
-  const textLen = normalizeText(content.textContent || '').length;
+  const textLen = responseText(content).length;
   if (textLen < runtime.minTextLength) {
     return false;
   }
@@ -471,6 +530,8 @@ function ensureToggleButton(root: HTMLElement): HTMLButtonElement {
         }
 
         const nextCollapsed = !content.classList.contains(COLLAPSED_CLASS);
+        // A click is not a loop: restart the safety count for this response.
+        runtime.historyByRoot.set(root, { state: nextCollapsed ? 'folded' : 'open', changes: [] });
         if (key.startsWith('ephemeral:') || !getConversationId(window.location.href)) {
           if (nextCollapsed) {
             runtime.ephemeralFoldedRoots.add(root);
@@ -537,7 +598,7 @@ function deriveStableResponseKey(root: HTMLElement, content: HTMLElement): strin
     return `id:${stableById}`;
   }
 
-  const normalized = normalizeText(content.textContent || '');
+  const normalized = responseText(content);
   if (normalized.length < runtime.minTextLength) {
     return null;
   }
@@ -743,6 +804,20 @@ function removeInjectedUi(): void {
   }
   runtime.observedRoots.clear();
   runtime.contentByRoot = new WeakMap<HTMLElement, HTMLElement>();
+  runtime.historyByRoot = new WeakMap<HTMLElement, { state: string; changes: number[] }>();
+}
+
+/** A response's own text, without the toggle button we append to it. */
+function responseText(content: HTMLElement): string {
+  let text = '';
+  for (const node of content.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += node.textContent;
+    } else if (node instanceof Element && !node.classList.contains(BUTTON_CLASS)) {
+      text += node.textContent;
+    }
+  }
+  return normalizeText(text);
 }
 
 function normalizeText(text: string): string {
