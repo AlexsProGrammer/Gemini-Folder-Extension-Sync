@@ -1,14 +1,17 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.6 (Extension) / 0.2.5 (Backend)
+Version: 2.2.7 (Extension) / 0.2.6 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
 | Key | Shape | Owned by | Notes |
 | --- | --- | --- | --- |
 | `gemini_projects_v1` | `StoredState` | background (`src/background.ts`) | Legacy flat project/chat state; `getState`/`upsertProject`/`moveChat` read/write this. |
-| `workspace_${accountHash}` | `WorkspacePayload` (schema v3) | shared (`src/shared/storage.ts`) | Account-partitioned encrypted sync blob. Projects, prompts, assigned/pinned chats, tagMeta. Mutations serialized via `withWorkspaceLock()`. |
+| `workspace_${accountHash}` | `WorkspacePayload` (schema v4) | shared (`src/shared/storage.ts`) | Account-partitioned encrypted sync blob. Projects, prompts, assigned/pinned chats, tagMeta. Mutations serialized via `withWorkspaceLock()`. |
 | `sync_meta_${accountHash}` | `{ lastSyncedVersion, dirty, etag?, localVersion? }` | written by `src/background.ts` (transitions in `src/shared/syncMeta.ts`) | Per-account sync metadata for `baseVersion` concurrency, offline conflict detection, and conditional `GET` (`If-None-Match`). |
+| `sync_base_${accountHash}` | `{ projects, chats, prompts: { [id]: updatedAt }, tags: { [tag]: color } }` | shared (`src/shared/storage.ts`), written by the sync engine | Last state the server confirmed. Removed on a `404` pull and when the server URL changes. |
+| `workspace_safety_${accountHash}` | `{ savedAt, resolution, envelope }[]` (max 3, newest first) | shared (`src/shared/storage.ts`) | Vault-sealed workspace from before each conflict decision. Not part of backups. |
+| `gp_wiped_at` | `number` | settings page | Set by "Delete all local data"; the only key that survives it. |
 | `gp_ui_prefs_${accountHash}` | `{ projectsCollapsed, foldersCollapsed }` | shared (`src/shared/storage.ts`) | Device-local sidebar UI preferences (kept off the remote sync push path). |
 | `collapsed_folders_${accountHash}` | `string[]` | content (`src/content/index.ts`) | Per-account collapsed folder ids for the sidebar tree. |
 | `gemini_sync_settings` | `SyncSettings` | shared (`src/shared/storage.ts`) | Server URL, API key, opt-in disk passphrase flag (`rememberPassphraseOnDisk`). Legacy `gemini_sync_config` is deleted upon migration. |
@@ -84,6 +87,17 @@ Version: 2.2.6 (Extension) / 0.2.5 (Backend)
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
 - **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+
+## Data safety and merging (2.2.7 / 0.2.6)
+
+- **Schema v4:** `WorkspacePayload.deleted?: { projects, chats, prompts: { [id]: deletedAt } }`. Entries expire after 90 days; adding an item again removes its entry.
+- **Mutations:** every local change goes through `mutateWorkspace` in `storage.ts`, which calls `trackChanges()` (`src/shared/merge.ts`): records deletions, sets `updatedAt` on changed items, and restores it on projects and prompts saved unchanged.
+- **Prompts:** `mutateWorkspacePrompts(accountHash, (library) => …)` replaces `updateWorkspacePrompts`. `library` is `{ prompts, tagMeta }` as stored now.
+- **Merge:** `mergeWorkspaces(local, remote, accountId, base?, prefer?)` → `{ workspace, conflicts }`. With a base: one side changed (`updatedAt` differs from base) wins; both changed with different content is a conflict; delete vs. edit keeps the edit. Without a base: the newer item wins and a deletion newer than `updatedAt` removes it. Then repair: missing parent → top level, chat of a missing project → unassigned (dropped unless pinned).
+- **Conflicts:** with a base and no item conflicts the engine merges without asking (at most 3 times in a row without a successful push). An empty server state without `deleted` always asks. `SyncConflictDetail.items?: { type, id, name }[]`; when set, the resolution only decides those items (`merge` = newest).
+- **Undo:** `findSafetyCopy(accountHash?)`, `undoLastConflictDecision(accountHash)`. The restored state is saved as a new edit.
+- **Wipe:** `enableWipeGuard()` (content script only) makes `storageLocalSet`, `updateSyncMeta` and `saveSyncSettings` do nothing when `gp_wiped_at` is not older than the page. Tabs call `syncEngine.stop()` and reload; the background drops queued pushes.
+- **Import:** an account without local data is saved encrypted and marked `dirty`. Plaintext partitions are sealed the first time they are opened.
 
 ## Account identity (2.2.6 / 0.2.5)
 

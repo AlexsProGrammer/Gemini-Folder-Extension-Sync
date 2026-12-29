@@ -119,6 +119,10 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.2.7 — Data Safety and Merging
+
+Automatic merging with synced deletions, undo for conflict decisions, and no more lost notes or prompt edits. See [CHANGELOG.md](../CHANGELOG.md).
+
 ### v2.2.6 — Account Identity
 - The account is read from Google's account button only.
 - Sync pauses while the account is not confirmed.

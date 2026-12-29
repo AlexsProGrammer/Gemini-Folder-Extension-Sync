@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.7 (Extension) / 0.2.6 (Backend) — Data Safety and Merging
+
+- **Fewer conflict dialogs:** Changes to different items on two devices are merged automatically. The dialog appears when both changed the same project, chat or prompt, and then lists only those. The first sync of a device still asks about the whole workspace.
+- **Deleted items stay deleted:** Deletions of projects, chats and prompts are recorded and synced for 90 days. An item edited on another device and not yet synced is kept instead of deleted.
+- **Undo a conflict decision:** The last three states from before a decision are kept, encrypted. Restore them on the sync settings page under **Sync conflicts**.
+- **Edits made while the dialog is open are kept.**
+- **Notes and instructions are saved** when the panel is rebuilt, when you switch projects and when you leave the tab.
+- **Prompts edited in two tabs** no longer overwrite each other.
+- **Imported backups are encrypted and uploaded.**
+- **Delete all local data:** Open Gemini tabs can no longer write their copy back.
+- **Update all your devices:** Older versions drop the deletion records when they save.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.6 (Extension) / 0.2.5 (Backend) — Account Identity
 
 - **The account is read from Google's account button only:** Email addresses in chats, images or the message box are no longer mistaken for your account.

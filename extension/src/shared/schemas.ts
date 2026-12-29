@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ChatRef, PROJECT_ICONS, Project, PromptTemplate, TagMeta, UiPrefs, WorkspacePayload } from './types';
+import { ChatRef, DeletionRecords, PROJECT_ICONS, Project, PromptTemplate, TagMeta, UiPrefs, WorkspacePayload } from './types';
 
 export const ProjectKindSchema = z.enum(['project', 'folder']);
 
@@ -65,7 +65,14 @@ export const WorkspacePayloadSchema = z.object({
   prompts: z.array(PromptTemplateSchema).default([]),
   tagMeta: z.record(z.string(), TagMetaSchema).optional(),
   chats: z.record(z.string(), ChatRefSchema).optional(),
-  uiPrefs: UiPrefsSchema.optional()
+  uiPrefs: UiPrefsSchema.optional(),
+  deleted: z
+    .object({
+      projects: z.record(z.string(), z.number()).default({}),
+      chats: z.record(z.string(), z.number()).default({}),
+      prompts: z.record(z.string(), z.number()).default({})
+    })
+    .optional()
 });
 
 export type ProjectSchemaOutput = z.infer<typeof ProjectSchema>;
@@ -266,6 +273,21 @@ function normalizeUiPrefsRecord(raw: unknown): UiPrefs {
   };
 }
 
+function normalizeDeletionRecords(raw: unknown): DeletionRecords {
+  const source = isRecordLike(raw) ? raw : {};
+  const read = (key: string): Record<string, number> => {
+    const entries = safeGet(source, key);
+    const records: Record<string, number> = {};
+    if (!isRecordLike(entries)) return records;
+    Object.entries(entries).forEach(([id, value]) => {
+      const deletedAt = asFiniteNumber(value);
+      if (deletedAt !== undefined) records[id] = deletedAt;
+    });
+    return records;
+  };
+  return { projects: read('projects'), chats: read('chats'), prompts: read('prompts') };
+}
+
 export function breakProjectParentCycles(projects: Record<string, Project>): void {
   for (const project of Object.values(projects)) {
     if (!project.parentId) continue;
@@ -321,6 +343,7 @@ export function parseWorkspace(raw: unknown): WorkspacePayload {
   if (safeGet(source, 'tagMeta') !== undefined) payload.tagMeta = normalizeTagMeta(safeGet(source, 'tagMeta'));
   if (safeGet(source, 'chats') !== undefined) payload.chats = normalizeChatIndex(safeGet(source, 'chats'));
   if (safeGet(source, 'uiPrefs') !== undefined) payload.uiPrefs = normalizeUiPrefsRecord(safeGet(source, 'uiPrefs'));
+  if (safeGet(source, 'deleted') !== undefined) payload.deleted = normalizeDeletionRecords(safeGet(source, 'deleted'));
   return payload;
 }
 

@@ -76,8 +76,36 @@ export interface PromptTemplate {
   isFavorite?: boolean;
 }
 
+/** Schema version of the hierarchical, account-partitioned workspace model. */
+export const WORKSPACE_SCHEMA_VERSION = 4;
+
+/** Item ids mapped to the time of their deletion, so deletions survive merges. */
+export interface DeletionRecords {
+  projects: Record<string, number>;
+  /** Removed from a project or unpinned. */
+  chats: Record<string, number>;
+  prompts: Record<string, number>;
+}
+
+/** The last synced state: `updatedAt` per item id, and the color per tag. */
+export interface SyncBase {
+  projects: Record<string, number>;
+  chats: Record<string, number>;
+  prompts: Record<string, number>;
+  tags: Record<string, string>;
+}
+
+export type ConflictItemType = 'project' | 'chat' | 'prompt';
+
+/** An item two devices changed differently. */
+export interface ConflictItem {
+  type: ConflictItemType;
+  id: string;
+  name: string;
+}
+
 export interface WorkspacePayload {
-  /** 2 = hierarchical project model; 3 = adds the per-account chat index + UI prefs. */
+  /** 2 = hierarchical project model; 3 = adds chat index + UI prefs; 4 = adds deletion records. */
   schemaVersion: number;
   /** SHA-256 hash of the raw Google account identifier. */
   accountId: string;
@@ -99,6 +127,8 @@ export interface WorkspacePayload {
   chats?: Record<string, ChatRef>;
   /** Sidebar section collapse preferences (schema v3). */
   uiPrefs?: UiPrefs;
+  /** Deleted items (schema v4); entries expire after 90 days. */
+  deleted?: DeletionRecords;
 }
 
 export interface ChatRef {
@@ -374,6 +404,8 @@ export type SyncResolution = 'keep_local' | 'keep_remote' | 'merge';
 export interface SyncConflictDetail {
   localState: WorkspacePayload;
   remoteState: WorkspacePayload;
+  /** Items changed on both sides. Without it the choice applies to the whole workspace. */
+  items?: ConflictItem[];
 }
 
 export interface SyncStatusDetail {

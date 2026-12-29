@@ -5,16 +5,21 @@ vi.mock('../src/shared/account', async (original) => ({
   getRawIdentifierForHash: async () => 'someone@example.com'
 }));
 
+import { decryptWorkspace, deriveWorkspaceKey, encryptWorkspace } from '../src/shared/crypto';
 import { SyncEngine } from '../src/shared/syncEngine';
+import { trackChanges } from '../src/shared/merge';
 import {
+  addFolder,
   getSyncMeta,
   getWorkspace,
   markSyncDirty,
   saveSyncSettings,
-  saveWorkspace
+  saveWorkspace,
+  undoLastConflictDecision,
+  updateProjectMetadata
 } from '../src/shared/storage';
 import { hasServerPermission, toPermissionPattern } from '../src/shared/serverOrigin';
-import type { EncryptedSyncEnvelope, SyncSettings } from '../src/shared/types';
+import type { EncryptedSyncEnvelope, SyncConflictDetail, SyncSettings, WorkspacePayload } from '../src/shared/types';
 
 const SERVER = 'https://sync.example';
 
@@ -186,10 +191,13 @@ describe('server holds older data', () => {
   it('keeps a remote edit that is ahead of what was synced', async () => {
     await synced();
     const server = rows.get(account)!;
-    const remote = { ...server, version: server.version + 1, updatedAt: server.updatedAt + 1 };
+    const workspace = await getWorkspace(account);
+    const changed = (content: string) => workspace.prompts.map((prompt) => ({ ...prompt, content, updatedAt: Date.now() }));
+    const key = await deriveWorkspaceKey('secret', account);
+    const theirs = { ...workspace, version: server.version + 1, prompts: changed('theirs') };
+    const remote = { ...server, ...(await encryptWorkspace(theirs, key)), version: theirs.version, updatedAt: theirs.updatedAt };
     rows.set(account, remote);
-    await edit('mine');
-    await edit('mine too');
+    await saveWorkspace(account, { ...workspace, prompts: changed('mine') });
 
     await syncNow();
     await engine.pushNow(account);
@@ -295,4 +303,118 @@ describe('host permission', () => {
 
     expect(response).toMatchObject({ success: false, error: 'permission_pattern_rejected' });
   });
+});
+
+/** A second device: changes what the server holds and uploads it. */
+async function otherDevice(change: (workspace: WorkspacePayload) => void): Promise<void> {
+  const key = await deriveWorkspaceKey('secret', account);
+  const row = rows.get(account)!;
+  const workspace = await decryptWorkspace(row.ciphertext, row.iv, key);
+  const before = structuredClone(workspace);
+  change(workspace);
+  trackChanges(before, workspace);
+  workspace.version += 1;
+  workspace.updatedAt = Date.now();
+  rows.set(account, {
+    ...(await encryptWorkspace(workspace, key)),
+    version: workspace.version,
+    updatedAt: workspace.updatedAt,
+    baseVersion: row.version
+  });
+}
+
+async function serverWorkspace(): Promise<WorkspacePayload> {
+  const row = rows.get(account)!;
+  return decryptWorkspace(row.ciphertext, row.iv, await deriveWorkspaceKey('secret', account));
+}
+
+const names = (workspace: WorkspacePayload) =>
+  Object.values(workspace.projects).map((project) => project.name).sort();
+
+describe('two devices', () => {
+  let a = '';
+  let b = '';
+
+  beforeEach(async () => {
+    a = (await addFolder(account, null, 'A')).id;
+    b = (await addFolder(account, null, 'B')).id;
+    await syncNow();
+    expect(engine.getSyncStatus(account)).toBe('synced');
+  });
+
+  async function settle(): Promise<void> {
+    await syncNow();
+    await vi.waitFor(async () => {
+      expect((await getSyncMeta(account)).dirty).toBe(false);
+      expect(engine.getSyncStatus(account)).toBe('synced');
+    }, { timeout: 3000 });
+  }
+
+  it('merges changes to different projects without a dialog', async () => {
+    await otherDevice((workspace) => { workspace.projects[b].name = 'B remote'; });
+    await updateProjectMetadata(account, a, { name: 'A local' });
+
+    await settle();
+
+    expect(names(await getWorkspace(account))).toEqual(['A local', 'B remote']);
+    expect(names(await serverWorkspace())).toEqual(['A local', 'B remote']);
+  });
+
+  it('keeps a project deleted on the other device deleted', async () => {
+    await otherDevice((workspace) => { delete workspace.projects[b]; });
+    await updateProjectMetadata(account, a, { name: 'A local' });
+
+    await settle();
+
+    expect(names(await getWorkspace(account))).toEqual(['A local']);
+    expect(names(await serverWorkspace())).toEqual(['A local']);
+  });
+
+  async function raiseConflict(): Promise<SyncConflictDetail> {
+    await otherDevice((workspace) => {
+      workspace.projects[a].name = 'A remote';
+      workspace.projects[b].name = 'B remote';
+    });
+    await updateProjectMetadata(account, a, { name: 'A local' });
+    await syncNow();
+    expect(engine.getSyncStatus(account)).toBe('conflict');
+    return engine.getUnresolvedConflict(account)!;
+  }
+
+  it('asks only about the item both changed', async () => {
+    const conflict = await raiseConflict();
+    expect(conflict.items).toEqual([{ type: 'project', id: a, name: expect.any(String) }]);
+  });
+
+  for (const [resolution, expected] of [['keep_local', 'A local'], ['keep_remote', 'A remote']] as const) {
+    it(`${resolution} decides that item, keeps later edits and can be undone`, async () => {
+      const conflict = await raiseConflict();
+      const c = (await addFolder(account, null, 'typed while the dialog was open')).id;
+
+      await engine.resolveConflictResolution(resolution, conflict, account);
+
+      const merged = await serverWorkspace();
+      expect(merged.projects[a].name).toBe(expected);
+      expect(merged.projects[b].name).toBe('B remote');
+      expect(merged.projects[c]).toBeDefined();
+
+      expect(await undoLastConflictDecision(account)).toBe(true);
+      const restored = await getWorkspace(account);
+      expect(restored.projects[a].name).toBe('A local');
+      expect(restored.projects[b].name).toBe('B');
+    });
+  }
+
+  for (const resolution of ['keep_local', 'merge'] as const) {
+    it(`${resolution} on the first sync keeps an edit made while the dialog was open`, async () => {
+      await chrome.storage.local.remove(`sync_base_${account}`);
+      const conflict = await raiseConflict();
+      expect(conflict.items).toBeUndefined();
+      await updateProjectMetadata(account, b, { notes: 'typed while the dialog was open' });
+
+      await engine.resolveConflictResolution(resolution, conflict, account);
+
+      expect((await serverWorkspace()).projects[b].notes).toBe('typed while the dialog was open');
+    });
+  }
 });

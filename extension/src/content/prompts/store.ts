@@ -3,8 +3,8 @@
 import {
   getWorkspace,
   getWorkspaceKey,
-  seedWorkspacePrompts,
-  updateWorkspacePrompts
+  mutateWorkspacePrompts,
+  seedWorkspacePrompts
 } from '../../shared/storage';
 import { PromptTemplate, TagMeta, WorkspacePayload } from '../../shared/types';
 import { webext, storageLocalGet, storageLocalSet } from '../../shared/webext';
@@ -270,7 +270,7 @@ class PromptStore {
         return data;
     }
 
-    private toPromptsData(workspace: WorkspacePayload): PromptsData {
+    private toPromptsData(workspace: Pick<WorkspacePayload, 'prompts' | 'tagMeta' | 'version'>): PromptsData {
         const prompts: Record<string, Prompt> = {};
         (workspace.prompts || []).forEach((template) => {
             const prompt = toPrompt(template);
@@ -315,14 +315,39 @@ class PromptStore {
             const { data: sanitized, dirty } = sanitizePromptsData(data);
             data = sanitized;
             if (dirty) {
-                await this.writeWorkspace(accountHash, data);
+                await this.mutate(accountHash, (stored) => {
+                    sanitizePromptsData(stored);
+                });
             }
         }
         return { accountHash, data };
     }
 
-    private async writeWorkspace(accountHash: string, data: PromptsData): Promise<void> {
-        await updateWorkspacePrompts(accountHash, toPromptTemplates(data), data.tagMeta);
+    /**
+     * Applies one change to the library as it is stored now, so edits of other
+     * tabs are kept. The cache follows only after the save succeeded.
+     */
+    private async mutate(accountHash: string, change: (data: PromptsData) => void): Promise<void> {
+        const workspace = await mutateWorkspacePrompts(accountHash, (library) => {
+            const data = this.toPromptsData({
+                prompts: library.prompts,
+                tagMeta: library.tagMeta,
+                version: 0
+            });
+            change(data);
+            library.prompts = toPromptTemplates(data);
+            library.tagMeta = data.tagMeta;
+        });
+        if (!this.cache || this.cacheAccountHash !== accountHash) return;
+        const next = this.toPromptsData(workspace);
+        // Usage counts are kept outside the workspace.
+        Object.values(next.prompts).forEach((prompt) => {
+            const cached = this.cache?.prompts[prompt.id];
+            if (!cached) return;
+            prompt.usageCount = Math.max(prompt.usageCount, cached.usageCount);
+            prompt.lastUsedAt = Math.max(prompt.lastUsedAt, cached.lastUsedAt);
+        });
+        this.cache = next;
     }
 
     private async ensureLoaded(): Promise<{ accountHash: string; data: PromptsData }> {
@@ -386,55 +411,49 @@ class PromptStore {
     }
 
     public async save(prompt: Partial<Prompt> & { title: string; content: string }) {
-        const { accountHash, data } = await this.ensureLoaded();
-        const now = Date.now();
+        const { accountHash } = await this.ensureLoaded();
         const normalizedTags = normalizePromptTags(prompt.tags || []);
 
-        let entry: Prompt;
-        if (prompt.id && data.prompts[prompt.id]) {
-            // Update
-            entry = {
-                ...data.prompts[prompt.id],
-                ...prompt,
-                tags: normalizedTags,
-                updatedAt: now
-            };
-        } else {
-            // Create
-            const id = uuidv4();
-            entry = {
-                id,
-                title: prompt.title,
-                content: prompt.content,
-                tags: normalizedTags,
-                createdAt: now,
-                updatedAt: now,
-                usageCount: 0,
-                lastUsedAt: 0,
-                isFavorite: prompt.isFavorite || false
-            };
-        }
-
-        data.prompts[entry.id] = entry;
-        if (!data.tagMeta) data.tagMeta = {};
-        normalizedTags.forEach((tag) => {
-            if (!data.tagMeta[tag]) {
-                data.tagMeta[tag] = { name: tag, color: 'gray' };
+        await this.mutate(accountHash, (data) => {
+            const now = Date.now();
+            let entry: Prompt;
+            if (prompt.id && data.prompts[prompt.id]) {
+                // Update
+                entry = {
+                    ...data.prompts[prompt.id],
+                    ...prompt,
+                    tags: normalizedTags,
+                    updatedAt: now
+                };
+            } else {
+                // Create
+                entry = {
+                    id: uuidv4(),
+                    title: prompt.title,
+                    content: prompt.content,
+                    tags: normalizedTags,
+                    createdAt: now,
+                    updatedAt: now,
+                    usageCount: 0,
+                    lastUsedAt: 0,
+                    isFavorite: prompt.isFavorite || false
+                };
             }
+
+            data.prompts[entry.id] = entry;
+            normalizedTags.forEach((tag) => {
+                if (!data.tagMeta[tag]) {
+                    data.tagMeta[tag] = { name: tag, color: 'gray' };
+                }
+            });
         });
-        this.cache = data;
-        this.cacheAccountHash = accountHash;
-        await this.writeWorkspace(accountHash, data);
     }
 
     public async delete(id: string) {
-        const { accountHash, data } = await this.ensureLoaded();
-        if (data.prompts[id]) {
+        const { accountHash } = await this.ensureLoaded();
+        await this.mutate(accountHash, (data) => {
             delete data.prompts[id];
-            this.cache = data;
-            this.cacheAccountHash = accountHash;
-            await this.writeWorkspace(accountHash, data);
-        }
+        });
     }
 
     public async trackUsage(id: string) {
@@ -467,13 +486,12 @@ class PromptStore {
     }
 
     public async toggleFavorite(id: string) {
-        const { accountHash, data } = await this.ensureLoaded();
-        if (data.prompts[id]) {
-            data.prompts[id].isFavorite = !data.prompts[id].isFavorite;
-            this.cache = data;
-            this.cacheAccountHash = accountHash;
-            await this.writeWorkspace(accountHash, data);
-        }
+        const { accountHash } = await this.ensureLoaded();
+        await this.mutate(accountHash, (data) => {
+            if (data.prompts[id]) {
+                data.prompts[id].isFavorite = !data.prompts[id].isFavorite;
+            }
+        });
     }
 
     public subscribe(callback: () => void) {
@@ -526,30 +544,24 @@ class PromptStore {
         const normalizedTag = normalizeTagName(tagName);
         if (!normalizedTag) return 'gray';
         const { accountHash, data } = await this.ensureLoaded();
+        const existing = data.tagMeta[normalizedTag];
+        if (existing) return existing.color;
 
-        if (!data.tagMeta) data.tagMeta = {};
-
-        if (!data.tagMeta[normalizedTag]) {
-            const color = this.getRandomColor();
-            data.tagMeta[normalizedTag] = { name: normalizedTag, color };
-            this.cache = data;
-            this.cacheAccountHash = accountHash;
-            await this.writeWorkspace(accountHash, data);
-            return color;
-        }
-        return data.tagMeta[normalizedTag].color;
+        let color = this.getRandomColor();
+        await this.mutate(accountHash, (stored) => {
+            if (stored.tagMeta[normalizedTag]) color = stored.tagMeta[normalizedTag].color;
+            else stored.tagMeta[normalizedTag] = { name: normalizedTag, color };
+        });
+        return color;
     }
 
     public async setTagColor(tagName: string, color: string) {
         const normalizedTag = normalizeTagName(tagName);
         if (!normalizedTag) return;
-        const { accountHash, data } = await this.ensureLoaded();
-        if (!data.tagMeta) data.tagMeta = {};
-
-        data.tagMeta[normalizedTag] = { name: normalizedTag, color };
-        this.cache = data;
-        this.cacheAccountHash = accountHash;
-        await this.writeWorkspace(accountHash, data);
+        const { accountHash } = await this.ensureLoaded();
+        await this.mutate(accountHash, (data) => {
+            data.tagMeta[normalizedTag] = { name: normalizedTag, color };
+        });
     }
 
     public async renameTag(oldName: string, newName: string) {
@@ -558,45 +570,35 @@ class PromptStore {
         if (!oldTag || !nextTag) return;
         if (oldTag === nextTag) return;
 
-        const { accountHash, data } = await this.ensureLoaded();
+        const { accountHash } = await this.ensureLoaded();
+        await this.mutate(accountHash, (data) => {
+            Object.values(data.prompts).forEach(p => {
+                p.tags = normalizePromptTags(p.tags.map((tag) => (tag === oldTag ? nextTag : tag)));
+            });
 
-        Object.values(data.prompts).forEach(p => {
-            p.tags = normalizePromptTags(p.tags.map((tag) => (tag === oldTag ? nextTag : tag)));
-        });
-
-        if (!data.tagMeta) data.tagMeta = {};
-        if (data.tagMeta[oldTag]) {
-            const oldColor = data.tagMeta[oldTag].color;
-            if (!data.tagMeta[nextTag]) {
-                data.tagMeta[nextTag] = { name: nextTag, color: oldColor };
+            if (data.tagMeta[oldTag]) {
+                const oldColor = data.tagMeta[oldTag].color;
+                if (!data.tagMeta[nextTag]) {
+                    data.tagMeta[nextTag] = { name: nextTag, color: oldColor };
+                }
+                delete data.tagMeta[oldTag];
+            } else if (!data.tagMeta[nextTag]) {
+                data.tagMeta[nextTag] = { name: nextTag, color: 'gray' };
             }
-            delete data.tagMeta[oldTag];
-        } else if (!data.tagMeta[nextTag]) {
-            data.tagMeta[nextTag] = { name: nextTag, color: 'gray' };
-        }
-
-        this.cache = data;
-        this.cacheAccountHash = accountHash;
-        await this.writeWorkspace(accountHash, data);
+        });
         this.notify();
     }
 
     public async deleteTagGlobal(tagName: string) {
         const normalizedTag = normalizeTagName(tagName);
         if (!normalizedTag) return;
-        const { accountHash, data } = await this.ensureLoaded();
-
-        Object.values(data.prompts).forEach(p => {
-            p.tags = p.tags.filter(t => t !== normalizedTag);
-        });
-
-        if (data.tagMeta) {
+        const { accountHash } = await this.ensureLoaded();
+        await this.mutate(accountHash, (data) => {
+            Object.values(data.prompts).forEach(p => {
+                p.tags = p.tags.filter(t => t !== normalizedTag);
+            });
             delete data.tagMeta[normalizedTag];
-        }
-
-        this.cache = data;
-        this.cacheAccountHash = accountHash;
-        await this.writeWorkspace(accountHash, data);
+        });
         this.notify();
     }
 }

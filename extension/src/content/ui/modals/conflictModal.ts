@@ -148,6 +148,18 @@ const STYLE = `
   color: var(--gp-fg);
 }
 .gp-sync-conflict-root .gp-sync-card-row span:last-child { font-weight: 600; }
+.gp-sync-conflict-root .gp-sync-items {
+  margin: 0;
+  padding: 10px 14px 10px 30px;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--gp-border);
+  border-radius: 14px;
+  background: var(--gp-surface-2);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
 .gp-sync-conflict-root .gp-sync-choices {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -246,11 +258,11 @@ function cardMarkup(title: string, payload: WorkspacePayload, isNewest: boolean)
   `;
 }
 
-function buildMarkup(
-  newestIsRemote: boolean,
-  localState: WorkspacePayload,
-  remoteState: WorkspacePayload
-): string {
+const ITEM_LABELS = { project: 'Project', chat: 'Chat', prompt: 'Prompt' };
+
+function buildMarkup(newestIsRemote: boolean, detail: SyncConflictDetail): string {
+  const { localState, remoteState } = detail;
+  const itemsOnly = Boolean(detail.items?.length);
   const newestSide = newestIsRemote ? 'Remote' : 'Local';
   return `
     <div class="gp-sync-backdrop" data-gp-sync-backdrop>
@@ -259,18 +271,35 @@ function buildMarkup(
           <span class="gp-sync-warn-icon" aria-hidden="true">${WARN_ICON}</span>
           <div class="gp-sync-title-wrap">
             <h2 class="gp-sync-title" id="gp-sync-conflict-title">Workspace conflict detected</h2>
-            <p class="gp-sync-subtitle">This device and the server changed since the last sync. Choose how to resolve it.</p>
+            <p class="gp-sync-subtitle">${itemsOnly
+              ? 'These items were changed both here and on another device. Choose which version of them to keep; all other changes are merged.'
+              : 'This device and the server changed since the last sync. Choose how to resolve it.'}</p>
           </div>
           <button class="gp-sync-close" data-gp-action="close" type="button" aria-label="Close">${CLOSE_ICON}</button>
         </div>
 
-        <div class="gp-sync-cards">
+        ${itemsOnly
+          ? '<ul class="gp-sync-items" data-gp-conflict-items></ul>'
+          : `<div class="gp-sync-cards">
           ${cardMarkup('Local Workspace', localState, !newestIsRemote)}
           ${cardMarkup('Remote Server Workspace', remoteState, newestIsRemote)}
-        </div>
+        </div>`}
 
         <div class="gp-sync-choices">
-          <button class="gp-sync-choice primary" type="button" data-gp-choice="newest">
+          ${itemsOnly
+            ? `<button class="gp-sync-choice primary" type="button" data-gp-choice="merge">
+            <span class="gp-sync-choice-title">Use Newest</span>
+            <span class="gp-sync-choice-desc">Keeps the version of each item that was modified later.</span>
+          </button>
+          <button class="gp-sync-choice" type="button" data-gp-choice="local">
+            <span class="gp-sync-choice-title">Keep This Device</span>
+            <span class="gp-sync-choice-desc">Uses this device's version of these items.</span>
+          </button>
+          <button class="gp-sync-choice" type="button" data-gp-choice="remote">
+            <span class="gp-sync-choice-title">Keep Other Device</span>
+            <span class="gp-sync-choice-desc">Uses the server's version of these items.</span>
+          </button>`
+            : `<button class="gp-sync-choice primary" type="button" data-gp-choice="newest">
             <span class="gp-sync-choice-title">Use Newest (${newestSide})</span>
             <span class="gp-sync-choice-desc">Keeps the ${newestSide.toLowerCase()} workspace, which was modified later.</span>
           </button>
@@ -285,7 +314,7 @@ function buildMarkup(
           <button class="gp-sync-choice" type="button" data-gp-choice="remote">
             <span class="gp-sync-choice-title">Keep Other Device</span>
             <span class="gp-sync-choice-desc">Replace this device with the server workspace.</span>
-          </button>
+          </button>`}
         </div>
       </div>
     </div>
@@ -313,7 +342,14 @@ export function openConflictModal(
   // The overlay layer itself ignores the pointer.
   root.style.pointerEvents = 'auto';
   if (isMobileEnvironment()) root.classList.add('gp-mobile');
-  root.innerHTML = `<style>${STYLE}</style>${buildMarkup(newestIsRemote, localState, remoteState)}`;
+  root.innerHTML = `<style>${STYLE}</style>${buildMarkup(newestIsRemote, detail)}`;
+  // Names are user data: added as text, never as markup.
+  const list = root.querySelector('[data-gp-conflict-items]');
+  detail.items?.forEach((item) => {
+    const entry = document.createElement('li');
+    entry.textContent = `${ITEM_LABELS[item.type]}: ${item.name}`;
+    list?.appendChild(entry);
+  });
   container.appendChild(root);
 
   const backdrop = root.querySelector<HTMLElement>('[data-gp-sync-backdrop]')!;

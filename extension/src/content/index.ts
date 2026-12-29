@@ -1,6 +1,6 @@
 import { ChatRef, Project, RuntimeState, StoredState, SyncMeta, SyncStatus, TabMessage } from '../shared/types';
 import { getAccountIndex, normalizeCanonicalChatUrl, withActiveAccountScope } from '../shared/account';
-import { errorMessage, errorName, errorStack, sanitizeStorageValue, storageLocalGet, storageLocalSet, webext } from '../shared/webext';
+import { errorMessage, errorName, errorStack, sanitizeStorageValue, storageLocalGet, storageLocalSet, webext, enableWipeGuard, WIPE_MARKER_KEY } from '../shared/webext';
 import {
   createDefaultFeatureSettings,
   deleteWorkspaceProject,
@@ -318,6 +318,12 @@ async function reunlockSync(accountHash: string): Promise<void> {
   await ensureSyncUnlocked(accountHash);
 }
 
+/** All local data was deleted: this page's copy must not come back. */
+function reloadAfterWipe(): void {
+  syncEngine.stop();
+  window.location.reload();
+}
+
 /** Status changes of other tabs and a data wipe arrive from the background script. */
 function installTabMessageListener(): void {
   webext.runtime?.onMessage?.addListener((message: TabMessage, sender: { id?: string }) => {
@@ -326,10 +332,7 @@ function installTabMessageListener(): void {
     if (incoming?.action === 'SYNC_STATUS_CHANGED') {
       syncEngine.applyRemoteStatus(incoming.detail);
     } else if (incoming?.action === 'SYNC_DATA_WIPED') {
-      const accountHash = getActiveAccountHash();
-      // Without a key nothing can be pushed while the page unloads.
-      if (accountHash) syncEngine.clearPassphrase(accountHash);
-      window.location.reload();
+      reloadAfterWipe();
     }
   });
 }
@@ -434,6 +437,11 @@ function initWorkspaceSync(): void {
     changes: Record<string, unknown>,
     area: string
   ) => {
+    if (area === 'local' && changes[WIPE_MARKER_KEY]) {
+      // Removing the key is not a new wipe.
+      if ((changes[WIPE_MARKER_KEY] as { newValue?: unknown }).newValue !== undefined) reloadAfterWipe();
+      return;
+    }
     if (area === 'local' && changes[FEATURE_SETTINGS_KEY]) {
       void getFeatureSettings()
         .then((settings) => {
@@ -490,6 +498,7 @@ function refreshSyncStatusBadge(): void {
 }
 
 async function bootstrap() {
+  enableWipeGuard();
   document.documentElement.setAttribute('data-gp-build', BUILD_MARKER);
   console.info('[gemini-projects] build', BUILD_MARKER);
   // Load the debug-logging gate and feature settings from persisted settings

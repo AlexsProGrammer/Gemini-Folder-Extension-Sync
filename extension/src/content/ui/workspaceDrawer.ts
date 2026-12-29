@@ -10,7 +10,9 @@ export interface WorkspaceDrawerOptions {
   /** The overlay layer (inside the extension's shadow DOM) the drawer mounts into. */
   layer: HTMLElement;
   loadProjectMeta: (projectId: string) => Promise<WorkspaceMeta>;
-  saveProjectMeta: (projectId: string, updates: WorkspaceMeta) => Promise<void>;
+  /** `accountKey` is the account that was active while the text was typed. */
+  saveProjectMeta: (projectId: string, updates: WorkspaceMeta, accountKey: string | null) => Promise<void>;
+  getAccountKey?: () => string | null;
   /** Fired when the drawer is opened for a project; used to track the active project. */
   onActiveProjectChange?: (projectId: string) => void;
 }
@@ -94,6 +96,9 @@ export function createWorkspaceDrawer(options: WorkspaceDrawerOptions): Workspac
   let saveTimer: number | null = null;
   let statusTimer: number | null = null;
   let closed = true;
+  /** Typed text that is not saved yet, with the project it belongs to. */
+  let pending: { projectId: string; accountKey: string | null; meta: WorkspaceMeta } | null = null;
+  let openGeneration = 0;
   const abortController = new AbortController();
   const { signal } = abortController;
 
@@ -113,13 +118,9 @@ export function createWorkspaceDrawer(options: WorkspaceDrawerOptions): Workspac
     }
   }
 
-  async function persist(): Promise<void> {
-    if (!currentProject || closed) return;
+  async function persist(edit: NonNullable<typeof pending>): Promise<void> {
     try {
-      await options.saveProjectMeta(currentProject.id, {
-        systemPrompt: promptInput?.value ?? '',
-        notes: notesInput?.value ?? ''
-      });
+      await options.saveProjectMeta(edit.projectId, edit.meta, edit.accountKey);
       setStatus('Saved');
     } catch (error) {
       console.warn('[Gemini Projects] workspace save failed', error);
@@ -127,16 +128,30 @@ export function createWorkspaceDrawer(options: WorkspaceDrawerOptions): Workspac
     }
   }
 
+  /** Saves pending text now. */
+  function flush(): void {
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!pending) return;
+    const edit = pending;
+    pending = null;
+    void persist(edit);
+  }
+
   function queueSave(): void {
     if (!currentProject) return;
+    pending = {
+      projectId: currentProject.id,
+      accountKey: options.getAccountKey?.() ?? null,
+      meta: { systemPrompt: promptInput?.value ?? '', notes: notesInput?.value ?? '' }
+    };
     setStatus('Saving…');
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer);
     }
-    saveTimer = window.setTimeout(() => {
-      saveTimer = null;
-      void persist();
-    }, SAVE_DEBOUNCE_MS);
+    saveTimer = window.setTimeout(flush, SAVE_DEBOUNCE_MS);
   }
 
   function show(): void {
@@ -152,12 +167,8 @@ export function createWorkspaceDrawer(options: WorkspaceDrawerOptions): Workspac
   }
 
   function close(): void {
-    // Flush any pending debounced edits before hiding.
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      void persist();
-    }
+    flush();
+    openGeneration += 1;
     hide();
     currentProject = null;
   }
@@ -173,39 +184,51 @@ export function createWorkspaceDrawer(options: WorkspaceDrawerOptions): Workspac
     if (projectEl) projectEl.textContent = project.name;
   }
 
+  function setInputs(meta: WorkspaceMeta, readOnly: boolean): void {
+    if (promptInput) {
+      promptInput.value = meta.systemPrompt;
+      promptInput.readOnly = readOnly;
+    }
+    if (notesInput) {
+      notesInput.value = meta.notes;
+      notesInput.readOnly = readOnly;
+    }
+  }
+
   async function open(project: Project): Promise<void> {
+    flush();
+    const generation = ++openGeneration;
     currentProject = project;
     renderHeader(project);
+    // Nothing can be typed into the previous project's text while this one loads.
+    setInputs({ systemPrompt: '', notes: '' }, true);
+    let meta: WorkspaceMeta;
     try {
-      const meta = await options.loadProjectMeta(project.id);
-      if (promptInput) promptInput.value = meta.systemPrompt;
-      if (notesInput) notesInput.value = meta.notes;
+      meta = await options.loadProjectMeta(project.id);
     } catch (error) {
       console.warn('[Gemini Projects] workspace metadata load failed', error);
-      if (promptInput) promptInput.value = project.systemPrompt ?? '';
-      if (notesInput) notesInput.value = project.notes ?? '';
+      meta = { systemPrompt: project.systemPrompt ?? '', notes: project.notes ?? '' };
     }
+    // Another project was opened, or the drawer closed, in the meantime.
+    if (generation !== openGeneration) return;
+    setInputs(meta, false);
     show();
     options.onActiveProjectChange?.(project.id);
   }
 
   promptInput?.addEventListener('input', queueSave);
   notesInput?.addEventListener('input', queueSave);
+  promptInput?.addEventListener('blur', flush);
+  notesInput?.addEventListener('blur', flush);
 
-  promptInput?.addEventListener('blur', () => {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      void persist();
-    }
-  });
-  notesInput?.addEventListener('blur', () => {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      void persist();
-    }
-  });
+  window.addEventListener('pagehide', flush, { signal });
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.visibilityState === 'hidden') flush();
+    },
+    { signal }
+  );
 
   closeBtn?.addEventListener('click', () => close());
 
@@ -241,10 +264,9 @@ export function createWorkspaceDrawer(options: WorkspaceDrawerOptions): Workspac
   );
 
   function destroy(): void {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-    }
+    // Saved first: the panel is also rebuilt while the user is typing.
+    flush();
+    openGeneration += 1;
     if (statusTimer !== null) {
       window.clearTimeout(statusTimer);
       statusTimer = null;

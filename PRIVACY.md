@@ -22,6 +22,7 @@ By default, all data stays exclusively on your device inside browser extension s
 - **Account ID:** The hash is not anonymous. Someone who already knows your email address can compute the same hash and recognize it, for example in server logs.
 - **Local vault:** Workspaces are encrypted in storage. This prevents casual reading of the storage, but it does **not** protect against someone with access to your browser profile, because what is needed to decrypt is stored there too.
 - **Settings:** UI preferences and feature toggles (such as system prompt injection mode).
+- **Sync history:** To merge changes, the extension keeps the IDs and modification times of the last synced items, your tag names and colors, and up to three encrypted copies of the workspace from before conflict decisions. Deleted items leave their ID and deletion time in the synced workspace for 90 days.
 
 You can inspect, export, import, or permanently delete all local data at any time through the extension's sync settings page or by removing the extension.
 

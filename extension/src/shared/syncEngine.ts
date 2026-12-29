@@ -7,6 +7,7 @@ import {
 import {
   debugLog,
   debugWarn,
+  getSyncBase,
   getSyncConfig,
   getSyncMeta,
   getWorkspace,
@@ -14,11 +15,13 @@ import {
   hasWorkspace,
   putWorkspace,
   reconcileSyncMetaAfterPush,
+  removeSyncBase,
+  saveSafetyCopyInLock,
+  saveSyncBase,
   updateSyncMeta,
-  withWorkspaceLock,
-  WORKSPACE_SCHEMA_VERSION
+  withWorkspaceLock
 } from './storage';
-import { breakProjectParentCycles } from './schemas';
+import { hasSameContent, mergeWorkspaces, type MergePreference } from './merge';
 import { emit } from './eventBus';
 import {
   requestCancelPendingPush,
@@ -27,13 +30,10 @@ import {
   requestRemotePull,
   requestRemotePush
 } from './syncClient';
-import { promptFingerprint } from './promptFingerprint';
 import { errorMessage, errorName, runtimeSendMessage } from './webext';
 import type {
-  ChatRef,
   EncryptedSyncEnvelope,
-  PromptTemplate,
-  Project,
+  SyncBase,
   SyncConflictDetail,
   SyncErrorKind,
   SyncMeta,
@@ -53,96 +53,6 @@ const PUSH_DEBOUNCE_MS = 750;
 function isOnline(): boolean {
   if (typeof navigator === 'undefined') return true;
   return navigator.onLine !== false;
-}
-
-function newerPrompt(local: PromptTemplate, remote: PromptTemplate): PromptTemplate {
-  return remote.updatedAt > local.updatedAt ? remote : local;
-}
-
-function mergePromptLibraries(
-  localPrompts: PromptTemplate[],
-  remotePrompts: PromptTemplate[]
-): PromptTemplate[] {
-  // Phase 1: merge by id (same prompt synced between devices), newest wins.
-  const byId = new Map<string, PromptTemplate>();
-  remotePrompts.forEach((prompt) => byId.set(prompt.id, prompt));
-  localPrompts.forEach((prompt) => {
-    const existing = byId.get(prompt.id);
-    byId.set(prompt.id, existing ? newerPrompt(existing, prompt) : prompt);
-  });
-
-  // Phase 2: collapse content duplicates. The same prompt created
-  // independently on two devices carries different UUIDs, so both survive the
-  // id merge. The fingerprint (title + content hash) identifies them; keep
-  // the newest revision and drop the loser's id from the result.
-  const kept = new Map<string, PromptTemplate>();
-  const fingerprints = new Map<string, string>();
-  byId.forEach((prompt) => {
-    const fingerprint = promptFingerprint(prompt);
-    const keptId = fingerprints.get(fingerprint);
-    if (keptId === undefined) {
-      kept.set(prompt.id, prompt);
-      fingerprints.set(fingerprint, prompt.id);
-      return;
-    }
-    const winner = newerPrompt(kept.get(keptId)!, prompt);
-    if (winner.id !== keptId) {
-      kept.delete(keptId);
-      kept.set(winner.id, winner);
-      fingerprints.set(fingerprint, winner.id);
-    }
-    // winner.id === keptId: the entry is already stored under its own id.
-  });
-  return Array.from(kept.values());
-}
-
-/** Newest revision wins per conversation; assignments travel with the chat. */
-function mergeChats(
-  localChats: Record<string, ChatRef> | undefined,
-  remoteChats: Record<string, ChatRef> | undefined
-): Record<string, ChatRef> {
-  const merged: Record<string, ChatRef> = {};
-  const ids = new Set([...Object.keys(localChats ?? {}), ...Object.keys(remoteChats ?? {})]);
-  ids.forEach((conversationId) => {
-    const localChat = localChats?.[conversationId];
-    const remoteChat = remoteChats?.[conversationId];
-    if (localChat && remoteChat) {
-      merged[conversationId] = remoteChat.updatedAt > localChat.updatedAt ? remoteChat : localChat;
-      return;
-    }
-    const winner = localChat ?? remoteChat;
-    if (winner) merged[conversationId] = winner;
-  });
-  return merged;
-}
-
-function mergeProjects(
-  localProjects: Record<string, Project>,
-  remoteProjects: Record<string, Project>
-): Record<string, Project> {
-  const merged: Record<string, Project> = {};
-  const ids = new Set([...Object.keys(localProjects), ...Object.keys(remoteProjects)]);
-
-  ids.forEach((id) => {
-    const localProject = localProjects[id];
-    const remoteProject = remoteProjects[id];
-
-    if (localProject && remoteProject) {
-      // Preserve the newest metadata revision, then union both chat sets.
-      const base = remoteProject.updatedAt > localProject.updatedAt ? remoteProject : localProject;
-      const chatIds = Array.from(new Set([
-        ...(localProject.chatIds ?? []),
-        ...(remoteProject.chatIds ?? [])
-      ]));
-      merged[id] = { ...base, ...(chatIds.length > 0 ? { chatIds } : {}) };
-      return;
-    }
-
-    merged[id] = localProject ?? remoteProject;
-  });
-
-  breakProjectParentCycles(merged);
-  return merged;
 }
 
 /**
@@ -177,14 +87,14 @@ function canonicalizeValue(value: unknown): unknown {
 
 function areWorkspacesEquivalent(a: WorkspacePayload, b: WorkspacePayload): boolean {
   const normalize = (w: WorkspacePayload) => ({
-    schemaVersion: w.schemaVersion,
     accountId: w.accountId,
     version: w.version,
     updatedAt: w.updatedAt,
     projects: w.projects ?? {},
     prompts: w.prompts ?? [],
     tagMeta: w.tagMeta ?? {},
-    chats: w.chats ?? {}
+    chats: w.chats ?? {},
+    deleted: w.deleted ?? {}
   });
   return (
     JSON.stringify(canonicalizeValue(normalize(a))) ===
@@ -209,6 +119,8 @@ const TRANSIENT_PUSH_ERRORS = new Set<SyncErrorKind>([
 ]);
 
 const MAX_PUSH_RETRIES = 3;
+/** Automatic merges in a row without a successful push before the user is asked. */
+const MAX_AUTO_MERGES = 3;
 
 function formatSyncErrorMessage(error: SyncErrorKind, status?: number, message?: string): string {
   switch (error) {
@@ -265,6 +177,8 @@ export class SyncEngine {
   /** Versions a server answer confirmed during this session, per account. */
   private confirmedVersions = new Map<string, number>();
   private unresolvedConflicts = new Map<string, SyncConflictDetail>();
+  private autoMerges = new Map<string, number>();
+  private stopped = false;
   private pushTimers = new Map<string, number>();
   private pushRetryTimers = new Map<string, number>();
   private pushRetryAttempts = new Map<string, number>();
@@ -279,6 +193,28 @@ export class SyncEngine {
   private inFlightPulls = new Map<string, Promise<void>>();
   private online = isOnline();
   private accountGate: (accountHash: string) => boolean = () => true;
+
+  /** Ends all sync work of this page for good, e.g. after all data was deleted. */
+  stop(): void {
+    this.stopped = true;
+    this.keys.clear();
+    this.pendingRepush.clear();
+    const accounts = new Set([...this.pushTimers.keys(), ...this.pushRetryTimers.keys(), ...this.debounceWakers.keys()]);
+    accounts.forEach((accountHash) => this.cancelScheduledPush(accountHash));
+  }
+
+  /** Drops every push of this page that has not been sent yet. */
+  private cancelScheduledPush(accountHash: string): void {
+    this.enqueueSeq.set(accountHash, (this.enqueueSeq.get(accountHash) ?? 0) + 1);
+    const timer = this.pushTimers.get(accountHash);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      this.pushTimers.delete(accountHash);
+    }
+    this.clearPushRetryTimer(accountHash);
+    this.pendingRepush.delete(accountHash);
+    this.cancelWaitingSnapshot(accountHash);
+  }
 
   /** No request is made for an account the gate rejects. */
   setAccountGate(gate: (accountHash: string) => boolean): void {
@@ -327,6 +263,7 @@ export class SyncEngine {
    * The SHA-256 account hash doubles as the PBKDF2 salt.
    */
   async setPassphrase(accountId: string, passphrase: string): Promise<boolean> {
+    if (this.stopped) return false;
     try {
       const key = await deriveWorkspaceKey(passphrase, accountId);
       this.keys.set(accountId, key);
@@ -416,7 +353,7 @@ export class SyncEngine {
    * owned by the background worker so tab-close does not drop the edit.
    */
   schedulePush(accountHash: string, snapshot?: WorkspacePayload): void {
-    if (!accountHash || this.pausedAccounts.has(accountHash)) return;
+    if (this.stopped || !accountHash || this.pausedAccounts.has(accountHash)) return;
     if (!this.keys.has(accountHash) || !this.accountGate(accountHash)) {
       return;
     }
@@ -740,7 +677,7 @@ export class SyncEngine {
   ): Promise<void> {
     if (response.success) {
       const pushedVersion = 'data' in response ? response.data.version : localState.version;
-      await this.finalizeSuccessfulPush(accountHash, pushedVersion, response.etag);
+      await this.finalizeSuccessfulPush(accountHash, pushedVersion, response.etag, localState);
       return;
     }
 
@@ -755,7 +692,8 @@ export class SyncEngine {
         await this.finalizeSuccessfulPush(
           accountHash,
           envelope.version,
-          `"v${envelope.version}-${envelope.updatedAt}"`
+          `"v${envelope.version}-${envelope.updatedAt}"`,
+          localState
         );
         return;
       }
@@ -776,7 +714,8 @@ export class SyncEngine {
           await this.finalizeSuccessfulPush(
             accountHash,
             remoteState.version,
-            `"v${remoteState.version}-${remoteState.updatedAt}"`
+            `"v${remoteState.version}-${remoteState.updatedAt}"`,
+            localState
           );
           return;
         }
@@ -883,9 +822,12 @@ export class SyncEngine {
   private async finalizeSuccessfulPush(
     accountHash: string,
     pushedVersion: number,
-    etag?: string
+    etag: string | undefined,
+    pushed: WorkspacePayload
   ): Promise<void> {
     this.pushRetryAttempts.delete(accountHash);
+    this.autoMerges.delete(accountHash);
+    if (pushed.version === pushedVersion) await saveSyncBase(accountHash, pushed);
     this.pausedAccounts.delete(accountHash);
     this.confirmedVersions.set(accountHash, pushedVersion);
     const { stillDirty } = await reconcileSyncMetaAfterPush(
@@ -962,6 +904,7 @@ export class SyncEngine {
           // Server has no state yet: seed it from the local workspace.
           debugLog(`runPull: 404 not_found; local workspace exists: ${localExists}. ${localExists ? 'Scheduling initial push (seed).' : 'Nothing to seed.'}`);
           this.confirmedVersions.delete(accountHash);
+          await removeSyncBase(accountHash);
           if (localExists) {
             // The server lost or never had this account: forget what was synced.
             await withWorkspaceLock(accountHash, async () => {
@@ -997,6 +940,9 @@ export class SyncEngine {
         if (preMeta.dirty) {
           this.schedulePush(accountHash);
         } else {
+          // Also covers a push the background finished after its tab closed.
+          const local = await getWorkspace(accountHash);
+          if (local.version === preMeta.lastSyncedVersion) await saveSyncBase(accountHash, local);
           this.setStatus(accountHash, 'synced');
         }
         return;
@@ -1120,6 +1066,7 @@ export class SyncEngine {
       }
       if (outcome.kind !== 'push_local') {
         this.confirmedVersions.set(accountHash, remoteState.version);
+        await saveSyncBase(accountHash, remoteState);
       }
       if (outcome.kind === 'adopted') {
         emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
@@ -1146,8 +1093,9 @@ export class SyncEngine {
   }
 
   /**
-   * Applies the user's conflict verdict. Both mutating resolutions bump the
-   * version past the server state and push immediately.
+   * Applies the user's conflict verdict to the workspace as it is now, after
+   * keeping a safety copy. With listed items the choice only decides those;
+   * everything else is merged. Otherwise it applies to the whole workspace.
    */
   async resolveConflictResolution(
     resolution: SyncResolution,
@@ -1156,41 +1104,44 @@ export class SyncEngine {
   ): Promise<void> {
     // Keeps the conflict, so it can be resolved after confirmation.
     if (!this.accountGate(accountHash)) return;
+    this.cancelScheduledPush(accountHash);
+    await requestCancelPendingPush(accountHash);
+    // Without the copy nothing is changed and the conflict stays open.
+    await withWorkspaceLock(accountHash, () => saveSafetyCopyInLock(accountHash, resolution));
     this.unresolvedConflicts.delete(accountHash);
+    this.autoMerges.delete(accountHash);
+
+    const remote = conflict.remoteState;
+    if (conflict.items?.length) {
+      const prefer = resolution === 'keep_local' ? 'local' : resolution === 'keep_remote' ? 'remote' : undefined;
+      await this.applyMerge(accountHash, remote, await getSyncBase(accountHash), prefer, true);
+      return;
+    }
 
     if (resolution === 'keep_remote') {
-      this.enqueueSeq.set(accountHash, (this.enqueueSeq.get(accountHash) ?? 0) + 1);
-      const existingTimer = this.pushTimers.get(accountHash);
-      if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
-        this.pushTimers.delete(accountHash);
-      }
-      this.clearPushRetryTimer(accountHash);
-      this.pendingRepush.delete(accountHash);
-      this.cancelWaitingSnapshot(accountHash);
-      await requestCancelPendingPush(accountHash);
-
       await withWorkspaceLock(accountHash, async () => {
-        await putWorkspace(accountHash, conflict.remoteState);
-        await updateSyncMeta(accountHash, { op: 'adopted', version: conflict.remoteState.version });
+        await putWorkspace(accountHash, remote);
+        await updateSyncMeta(accountHash, { op: 'adopted', version: remote.version });
       });
-      this.confirmedVersions.set(accountHash, conflict.remoteState.version);
+      await saveSyncBase(accountHash, remote);
+      this.confirmedVersions.set(accountHash, remote.version);
       emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
       this.setStatus(accountHash, 'synced');
       return;
     }
 
     if (resolution === 'keep_local') {
-      const next: WorkspacePayload = {
-        ...conflict.localState,
-        version: Math.max(conflict.localState.version, conflict.remoteState.version) + 1,
-        updatedAt: Date.now()
-      };
       await withWorkspaceLock(accountHash, async () => {
+        const local = await getWorkspaceInLock(accountHash);
+        const next: WorkspacePayload = {
+          ...local,
+          version: Math.max(local.version, remote.version) + 1,
+          updatedAt: Date.now()
+        };
         await putWorkspace(accountHash, next);
         await updateSyncMeta(accountHash, {
           op: 'reset',
-          lastSyncedVersion: conflict.remoteState.version,
+          lastSyncedVersion: remote.version,
           localVersion: next.version
         });
       });
@@ -1198,25 +1149,80 @@ export class SyncEngine {
       return;
     }
 
-    const merged = mergeWorkspaces(conflict.localState, conflict.remoteState, accountHash);
-    await withWorkspaceLock(accountHash, async () => {
-      await putWorkspace(accountHash, merged);
-      await updateSyncMeta(accountHash, {
-        op: 'reset',
-        lastSyncedVersion: conflict.remoteState.version,
-        localVersion: merged.version
-      });
-    });
-    emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
-    await this.executePush(accountHash);
+    // No base: the whole-workspace question is asked when it cannot be trusted.
+    await this.applyMerge(accountHash, remote, null, undefined, true);
   }
 
+  /**
+   * Merges the server state into the current workspace and uploads the result.
+   * Unless the user decided, a new conflict stops the merge and is returned.
+   */
+  private async applyMerge(
+    accountHash: string,
+    remote: WorkspacePayload,
+    base: SyncBase | null,
+    prefer: MergePreference | undefined,
+    decided: boolean
+  ): Promise<SyncConflictDetail | null> {
+    const outcome = await withWorkspaceLock(accountHash, async () => {
+      const current = await getWorkspaceInLock(accountHash);
+      const { workspace, conflicts } = mergeWorkspaces(current, remote, accountHash, base, prefer);
+      if (!decided && conflicts.length > 0) {
+        return { conflict: { localState: current, remoteState: remote, items: conflicts } };
+      }
+      if (hasSameContent(workspace, remote)) {
+        await putWorkspace(accountHash, remote);
+        await updateSyncMeta(accountHash, { op: 'adopted', version: remote.version });
+        return { push: false };
+      }
+      await putWorkspace(accountHash, workspace);
+      await updateSyncMeta(accountHash, {
+        op: 'reset',
+        lastSyncedVersion: remote.version,
+        localVersion: workspace.version
+      });
+      return { push: true };
+    });
+    if (outcome.conflict) return outcome.conflict;
+
+    emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
+    // The server's state is now part of the local one.
+    await saveSyncBase(accountHash, remote);
+    if (!outcome.push) {
+      this.confirmedVersions.set(accountHash, remote.version);
+      this.setStatus(accountHash, 'synced');
+    } else if (decided) {
+      await this.executePush(accountHash);
+    } else {
+      this.setStatus(accountHash, 'syncing');
+      this.schedulePush(accountHash);
+    }
+    return null;
+  }
+
+  /**
+   * Merges without asking when no item was changed on both sides. The first
+   * sync has no base and asks about the whole workspace.
+   */
   private async handleConflict(
     accountHash: string,
     localState: WorkspacePayload,
     remoteState: WorkspacePayload
   ): Promise<void> {
-    const conflict: SyncConflictDetail = { localState, remoteState };
+    let conflict: SyncConflictDetail = { localState, remoteState };
+    const base = await getSyncBase(accountHash);
+    // An empty server state without deletion records is a reset, not an edit.
+    const emptied =
+      !workspaceHasContent(remoteState) && workspaceHasContent(localState) && !remoteState.deleted;
+    const merges = this.autoMerges.get(accountHash) ?? 0;
+    if (base && !emptied && merges < MAX_AUTO_MERGES) {
+      this.autoMerges.set(accountHash, merges + 1);
+      this.cancelScheduledPush(accountHash);
+      await requestCancelPendingPush(accountHash);
+      const remaining = await this.applyMerge(accountHash, remoteState, base, undefined, false);
+      if (!remaining) return;
+      conflict = remaining;
+    }
     this.unresolvedConflicts.set(accountHash, conflict);
     this.setStatus(accountHash, 'conflict');
     emit(SYNC_CONFLICT_EVENT, { accountId: accountHash });
@@ -1235,25 +1241,6 @@ export class SyncEngine {
     // BroadcastChannel would be shared with the page.
     if (relay) void runtimeSendMessage({ action: 'SYNC_STATUS_RELAY', detail }).catch(() => undefined);
   }
-}
-
-function mergeWorkspaces(
-  localState: WorkspacePayload,
-  remoteState: WorkspacePayload,
-  accountHash: string
-): WorkspacePayload {
-  return {
-    schemaVersion: WORKSPACE_SCHEMA_VERSION,
-    accountId: accountHash,
-    version: Math.max(localState.version, remoteState.version) + 1,
-    updatedAt: Date.now(),
-    projects: mergeProjects(localState.projects, remoteState.projects),
-    prompts: mergePromptLibraries(localState.prompts, remoteState.prompts),
-    tagMeta: { ...(remoteState.tagMeta ?? {}), ...(localState.tagMeta ?? {}) },
-    chats: mergeChats(localState.chats, remoteState.chats),
-    // Sidebar preferences are device-local; the local view wins on merge.
-    uiPrefs: localState.uiPrefs ?? remoteState.uiPrefs
-  };
 }
 
 export const syncEngine = new SyncEngine();

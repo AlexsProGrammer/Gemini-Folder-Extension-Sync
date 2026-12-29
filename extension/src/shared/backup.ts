@@ -10,8 +10,9 @@ import { getRawIdentifierForHash } from './account';
 import { isLocalVaultEnvelope, openWorkspaceEnvelope, type LocalVaultEnvelope } from './vault';
 import { WorkspacePayload } from './types';
 import { promptFingerprint } from './promptFingerprint';
+import { emptyDeletionRecords } from './merge';
 import { errorMessage, errorName, storageLocalGet, storageLocalSet } from './webext';
-import { getWorkspaceInLock, saveWorkspace, withWorkspaceLock } from './storage';
+import { getWorkspaceInLock, markSyncDirty, saveWorkspace, withWorkspaceLock } from './storage';
 
 const BACKUP_VERSION = 3;
 const WORKSPACE_KEY_PREFIX = 'workspace_';
@@ -56,7 +57,8 @@ export async function exportAllData(): Promise<void> {
   for (const [key, value] of Object.entries(everything)) {
     if (!key.startsWith(WORKSPACE_KEY_PREFIX)) continue;
     const accountHash = key.slice(WORKSPACE_KEY_PREFIX.length);
-    if (!accountHash) continue;
+    // Skips the safety copies (`workspace_safety_*`).
+    if (!ACCOUNT_HASH_RE.test(accountHash)) continue;
 
     if (!isLocalVaultEnvelope(value)) {
       // Legacy plaintext partition (not yet re-sealed): export directly.
@@ -116,26 +118,37 @@ function parseBackupText(text: string): BackupData | null {
  * the existing partition win; only missing entries are restored from the
  * backup. This makes a restore work even when the account partition exists
  * but its contents were deleted (the "delete all, then re-import" flow).
+ * A restored entry counts as edited now, so an older deletion does not remove
+ * it again at the next merge.
  */
 export function mergeWorkspaces(existing: WorkspacePayload, imported: WorkspacePayload): WorkspacePayload {
+  const now = Date.now();
+  const deleted = emptyDeletionRecords();
+  Object.assign(deleted.projects, existing.deleted?.projects);
+  Object.assign(deleted.chats, existing.deleted?.chats);
+  Object.assign(deleted.prompts, existing.deleted?.prompts);
+  const restore = <T extends { updatedAt: number }>(records: Record<string, number>, id: string, item: T): T => {
+    delete records[id];
+    return { ...item, updatedAt: now };
+  };
+
   const projects = { ...existing.projects };
   Object.entries(imported.projects).forEach(([id, project]) => {
-    if (!projects[id]) projects[id] = project;
+    if (!projects[id]) projects[id] = restore(deleted.projects, id, project);
   });
 
   // Skip prompts the live workspace already has: matched by UUID or by
   // fingerprint (title + content hash) so a copy created on another device
   // with a different UUID does not duplicate the library on restore.
+  const existingPromptIds = new Set(existing.prompts.map((prompt) => prompt.id));
   const existingPromptFingerprints = new Set(existing.prompts.map(promptFingerprint));
-  const prompts = [
-    ...existing.prompts,
-    ...imported.prompts.filter((prompt) => {
-      const fingerprint = promptFingerprint(prompt);
-      if (existingPromptFingerprints.has(fingerprint)) return false;
-      existingPromptFingerprints.add(fingerprint);
-      return true;
-    })
-  ];
+  const prompts = [...existing.prompts];
+  imported.prompts.forEach((prompt) => {
+    const fingerprint = promptFingerprint(prompt);
+    if (existingPromptIds.has(prompt.id) || existingPromptFingerprints.has(fingerprint)) return;
+    existingPromptFingerprints.add(fingerprint);
+    prompts.push(restore(deleted.prompts, prompt.id, prompt));
+  });
 
   const tagMeta = { ...(existing.tagMeta ?? {}) };
   Object.entries(imported.tagMeta ?? {}).forEach(([tag, meta]) => {
@@ -144,10 +157,10 @@ export function mergeWorkspaces(existing: WorkspacePayload, imported: WorkspaceP
 
   const chats = { ...(existing.chats ?? {}) };
   Object.entries(imported.chats ?? {}).forEach(([conversationId, chat]) => {
-    if (!chats[conversationId]) chats[conversationId] = chat;
+    if (!chats[conversationId]) chats[conversationId] = restore(deleted.chats, conversationId, chat);
   });
 
-  return { ...existing, projects, prompts, tagMeta, chats };
+  return { ...existing, projects, prompts, tagMeta, chats, ...(existing.deleted ? { deleted } : {}) };
 }
 
 export async function importData(file: File): Promise<{ success: boolean; message: string }> {
@@ -182,10 +195,14 @@ export async function importData(file: File): Promise<{ success: boolean; messag
         try {
           if (existingWorkspaces[getWorkspaceKey(accountHash)] === undefined) {
             const validated = parseWorkspace(workspace);
-            // Written in legacy plaintext form on purpose: the partition is
-            // sealed into its vault envelope on the account's next save, when
-            // its identity is available in this browser.
-            updates[getWorkspaceKey(accountHash)] = validated;
+            if (await getRawIdentifierForHash(accountHash)) {
+              await withWorkspaceLock(accountHash, () => saveWorkspace(accountHash, validated));
+            } else {
+              // This browser cannot derive the vault key yet: it is sealed and
+              // uploaded the next time the account is open.
+              await storageLocalSet({ [getWorkspaceKey(accountHash)]: validated });
+              await markSyncDirty(accountHash, validated.version);
+            }
             importedAccounts += 1;
             continue;
           }

@@ -135,13 +135,15 @@ export function createProjectsPanel(options: ProjectsPanelOptions) {
       const local = currentState?.projects.find((item) => item.id === projectId);
       return { systemPrompt: local?.systemPrompt ?? '', notes: local?.notes ?? '' };
     },
-    saveProjectMeta: async (projectId, updates) => {
+    getAccountKey: getActiveAccountHash,
+    saveProjectMeta: async (projectId, updates, accountKey) => {
+      const activeAccount = getActiveAccountHash();
       const local = currentState?.projects.find((item) => item.id === projectId);
-      if (local) {
+      if (local && accountKey === activeAccount) {
         await options.onSaveProject({ ...local, ...updates, updatedAt: Date.now() });
         return;
       }
-      const accountHash = getActiveAccountHash();
+      const accountHash = accountKey ?? activeAccount;
       if (!accountHash) return;
       await updateProjectMetadata(accountHash, projectId, updates);
     },

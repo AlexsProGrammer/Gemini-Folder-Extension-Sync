@@ -7,10 +7,24 @@ import { exportAllData, triggerImport } from './shared/backup';
 import { deriveWorkspaceKey, testPassphrase } from './shared/crypto';
 import { requestOriginPermissionSync } from './shared/permissionRequest';
 import { checkServerUrl, hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
-import { clearSessionPassphrases, getSyncSettings, saveSyncSettings } from './shared/storage';
+import {
+  clearSessionPassphrases,
+  findSafetyCopy,
+  getSyncSettings,
+  saveSyncSettings,
+  undoLastConflictDecision
+} from './shared/storage';
 import { openServerHostPermissionPage, requestRemotePull } from './shared/syncClient';
 import type { SyncApiResponse, SyncSettings } from './shared/types';
-import { errorMessage, permissionsContains, runtimeSendMessage, storageLocalClear } from './shared/webext';
+import {
+  WIPE_MARKER_KEY,
+  errorMessage,
+  permissionsContains,
+  runtimeSendMessage,
+  storageLocalGet,
+  storageLocalRemove,
+  storageLocalSet
+} from './shared/webext';
 
 /**
  * Probe account for the connection test without a known account. It must be 64
@@ -72,6 +86,8 @@ export async function initSettingsPage(): Promise<void> {
   const ioResult = element('gp-io-result');
   const dangerInput = element<HTMLInputElement>('gp-danger-input');
   const dangerButton = element<HTMLButtonElement>('gp-wipe');
+  const undoButton = element<HTMLButtonElement>('gp-undo');
+  const undoResult = element('gp-undo-result');
 
   const accountLabel = accountId
     ? (await getRawIdentifierForHash(accountId)) ?? `Account ${accountId.slice(0, 8)}…`
@@ -251,6 +267,32 @@ export async function initSettingsPage(): Promise<void> {
     triggerImport((result) => show(ioResult, result.message, result.success ? 'ok' : 'error'));
   });
 
+  const RESOLUTION_LABELS = { keep_local: 'Keep this device', keep_remote: 'Keep other device', merge: 'Merge' };
+
+  async function refreshUndo(): Promise<void> {
+    const copy = await findSafetyCopy(accountId || undefined);
+    undoButton.disabled = !copy;
+    element('gp-undo-info').textContent = copy
+      ? `Last decision: "${RESOLUTION_LABELS[copy.resolution]}" on ${new Date(copy.savedAt).toLocaleString()} (partition ${copy.accountHash.slice(0, 8)}…).`
+      : 'There is no conflict decision to undo.';
+  }
+
+  undoButton.addEventListener('click', () => {
+    undoButton.disabled = true;
+    void (async () => {
+      const copy = await findSafetyCopy(accountId || undefined);
+      if (copy && (await undoLastConflictDecision(copy.accountHash))) {
+        show(undoResult, 'Restored. An open Gemini tab uploads it the next time you focus it.', 'ok');
+      } else {
+        show(undoResult, 'Nothing to undo.', 'error');
+      }
+      await refreshUndo();
+    })().catch((error) => {
+      show(undoResult, `Could not undo: ${errorMessage(error)}`, 'error');
+      undoButton.disabled = false;
+    });
+  });
+
   // The wipe button stays disabled until the exact phrase is typed.
   dangerButton.disabled = true;
   dangerInput.addEventListener('input', () => {
@@ -261,11 +303,15 @@ export async function initSettingsPage(): Promise<void> {
     dangerButton.disabled = true;
     void (async () => {
       await clearSessionPassphrases();
-      await storageLocalClear();
+      // The marker comes first: from here on open tabs refuse to write.
+      await storageLocalSet({ [WIPE_MARKER_KEY]: Date.now() });
+      const keys = Object.keys(await storageLocalGet<Record<string, unknown>>(null));
+      await storageLocalRemove(keys.filter((key) => key !== WIPE_MARKER_KEY));
       // Open Gemini tabs still hold data and keys in memory.
       await runtimeSendMessage({ action: 'SYNC_DATA_WIPED' });
       dangerInput.value = '';
       await loadForm();
+      await refreshUndo();
       show(element('gp-wipe-result'), 'All local data was deleted.', 'ok');
     })().catch((error) => {
       show(element('gp-wipe-result'), `Could not clear storage: ${errorMessage(error)}`, 'error');
@@ -274,6 +320,7 @@ export async function initSettingsPage(): Promise<void> {
   });
 
   await loadForm();
+  await refreshUndo();
 }
 
 if (document.getElementById('gp-settings-page')) {

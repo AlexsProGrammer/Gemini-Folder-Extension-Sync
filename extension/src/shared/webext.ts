@@ -138,7 +138,28 @@ export async function storageLocalGet<T = Record<string, unknown>>(
   return sanitizeStorageValue(result);
 }
 
+/** Written by "Delete all local data"; the only key that survives it. */
+export const WIPE_MARKER_KEY = 'gp_wiped_at';
+
+let guardedSince: number | null = null;
+
+/**
+ * For Gemini tabs: once all data is deleted, a tab loaded before that must not
+ * write its copy back. A null time switches the guard off.
+ */
+export function enableWipeGuard(loadedAt: number | null = Date.now()): void {
+  guardedSince = loadedAt;
+}
+
+export async function isWipedSinceLoad(): Promise<boolean> {
+  if (guardedSince === null) return false;
+  const result = await storageLocalGet<Record<string, unknown>>([WIPE_MARKER_KEY]);
+  const wipedAt = result[WIPE_MARKER_KEY];
+  return typeof wipedAt === 'number' && wipedAt >= guardedSince;
+}
+
 export async function storageLocalSet(items: Record<string, unknown>): Promise<void> {
+  if (await isWipedSinceLoad()) return;
   const api = await resolveApi();
   return invokeCompat<void>(api.storage.local.set.bind(api.storage.local), [items]);
 }
@@ -230,15 +251,6 @@ export function errorStack(error: unknown): string {
 }
 
 /** Deletes every key from extension local storage (Danger Zone wipe). */
-export async function storageLocalClear(): Promise<void> {
-  const api = await resolveApi();
-  const clear = api.storage.local.clear;
-  if (typeof clear !== 'function') {
-    throw new Error('storage.local.clear is not available in this context.');
-  }
-  return invokeCompat<void>(clear.bind(api.storage.local), []);
-}
-
 export function runtimeLastErrorMessage(): string | null {
   const error = globalApi.chrome?.runtime?.lastError ?? globalApi.browser?.runtime?.lastError;
   return error?.message || null;

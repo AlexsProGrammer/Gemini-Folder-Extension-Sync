@@ -149,12 +149,23 @@
         <p id="gp-io-result" role="status" aria-live="polite"></p>
       </section>
 
+      <section>
+        <h2>Sync conflicts</h2>
+        <p id="gp-undo-info" class="hint"></p>
+        <div class="row"><button id="gp-undo" type="button" disabled>Undo last conflict decision</button></div>
+        <p class="hint">
+          Brings back this browser's workspace as it was right before you resolved a conflict. The last
+          three states are kept.
+        </p>
+        <p id="gp-undo-result" role="status" aria-live="polite"></p>
+      </section>
+
       <section class="danger">
         <h2>Delete all local data</h2>
         <p class="hint">
           Deletes everything this extension stored in the browser: all accounts' projects, folders, chat
-          assignments, the prompt library and sync settings. Data already synced to your server is not
-          touched.
+          assignments, the prompt library and sync settings. Open Gemini tabs reload. Data already synced
+          to your server is not deleted and will be downloaded again if you set up sync again.
         </p>
         <label class="field">Type DELETE ALL to confirm
           <input id="gp-danger-input" type="text" placeholder="DELETE ALL" spellcheck="false" autocomplete="off" />

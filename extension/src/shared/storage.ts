@@ -4,6 +4,9 @@ import {
   PromptTemplate,
   SessionPassphrasePayload,
   StoredState,
+  SyncBase,
+  SyncResolution,
+  WORKSPACE_SCHEMA_VERSION,
   SyncConfig,
   SyncMeta,
   SyncMetaUpdate,
@@ -17,6 +20,7 @@ import {
 } from './types';
 import {
   errorName,
+  isWipedSinceLoad,
   runtimeSendMessage,
   sanitizeStorageValue,
   storageLocalGet,
@@ -25,17 +29,17 @@ import {
 } from './webext';
 import { normalizeChatIndex, parseWorkspace } from './schemas';
 import { applySyncMetaUpdate, normalizeSyncMeta } from './syncMeta';
+import { toSyncBase, trackChanges } from './merge';
 import { normalizeServerUrl } from './serverOrigin';
 import { requestCancelPendingPush } from './syncClient';
 import { emit, on } from './eventBus';
 import { getRawIdentifierForHash, isFallbackAccountHash, normalizeCanonicalChatUrl } from './account';
-import { isLocalVaultEnvelope, openWorkspaceEnvelope, sealWorkspaceEnvelope, VaultLockedError, type VaultMeta } from './vault';
+import { isLocalVaultEnvelope, openWorkspaceEnvelope, sealWorkspaceEnvelope, VaultLockedError, type LocalVaultEnvelope, type VaultMeta } from './vault';
 
 export const STORAGE_KEY = 'gemini_projects_v1';
 export const CURRENT_SCHEMA_VERSION = 1;
 
-/** Schema version of the hierarchical, account-partitioned workspace model. */
-export const WORKSPACE_SCHEMA_VERSION = 3;
+export { WORKSPACE_SCHEMA_VERSION };
 /** Legacy prompt library key used by schema v1. */
 export const LEGACY_PROMPTS_KEY = 'gp_prompts_store';
 /** Legacy unpartitioned active-project pointer. */
@@ -69,6 +73,8 @@ export async function getSyncMeta(accountHash: string): Promise<SyncMeta> {
  * case is one unnecessary upload.
  */
 export async function updateSyncMeta(accountHash: string, update: SyncMetaUpdate): Promise<SyncMeta> {
+  // The background would write for a tab that outlived "Delete all data".
+  if (await isWipedSinceLoad()) return getSyncMeta(accountHash);
   try {
     const result = await runtimeSendMessage<SyncMetaUpdateResult | undefined>({
       action: 'SYNC_META_UPDATE',
@@ -403,13 +409,25 @@ async function getWorkspaceUnlocked(accountHash: string, insideLock: boolean): P
  * encrypted vault envelope; plaintext payloads from before this update are
  * accepted once and sealed on the next write.
  */
-export function getWorkspace(accountHash: string): Promise<WorkspacePayload> {
-  return getWorkspaceUnlocked(accountHash, false);
+export async function getWorkspace(accountHash: string): Promise<WorkspacePayload> {
+  const key = getWorkspaceKey(accountHash);
+  const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+  if (raw === undefined || raw === null || isLocalVaultEnvelope(raw)) {
+    return getWorkspaceUnlocked(accountHash, false);
+  }
+  // Plaintext from an import or an old version: seal it now.
+  return withWorkspaceLock(accountHash, () => getWorkspaceInLock(accountHash));
 }
 
 /** Reads the workspace when the caller already holds `withWorkspaceLock(accountHash, ...)`. */
-export function getWorkspaceInLock(accountHash: string): Promise<WorkspacePayload> {
-  return getWorkspaceUnlocked(accountHash, true);
+export async function getWorkspaceInLock(accountHash: string): Promise<WorkspacePayload> {
+  const key = getWorkspaceKey(accountHash);
+  const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+  const workspace = await getWorkspaceUnlocked(accountHash, true);
+  if (raw !== undefined && raw !== null && !isLocalVaultEnvelope(raw)) {
+    await writeWorkspaceEnvelope(accountHash, workspace);
+  }
+  return workspace;
 }
 
 /**
@@ -779,11 +797,14 @@ async function resetSyncStateForNewServer(): Promise<void> {
   });
   for (const accountHash of accounts) {
     await requestCancelPendingPush(accountHash);
+    // The new server has never seen any of it.
+    await removeSyncBase(accountHash);
     await updateSyncMeta(accountHash, { op: 'reset', lastSyncedVersion: 0 });
   }
 }
 
 export async function saveSyncSettings(settings: SyncSettings): Promise<void> {
+  if (await isWipedSinceLoad()) return;
   const rememberOnDisk = settings.rememberPassphraseOnDisk === true;
   const accountPassphrases = { ...(settings.accountPassphrases ?? {}) };
   const sessionPayload: SessionPassphrasePayload = {
@@ -919,13 +940,45 @@ function nextSiblingOrder(workspace: WorkspacePayload, parentId: string | null):
     .reduce((max, project) => Math.max(max, project.order), -1) + 1;
 }
 
-export function addFolder(
+/**
+ * One change of a workspace, for a caller that holds the lock. Records what was
+ * deleted and sets `updatedAt` on exactly what changed.
+ */
+async function mutateInLock<T>(
+  accountHash: string,
+  change: (workspace: WorkspacePayload) => T
+): Promise<{ workspace: WorkspacePayload; revision: string; result: T }> {
+  const workspace = await getWorkspaceInLock(accountHash);
+  const before = JSON.parse(JSON.stringify(workspace)) as WorkspacePayload;
+  const result = change(workspace);
+  workspace.chats = pruneWorkspaceChats(workspace.chats);
+  trackChanges(before, workspace);
+  const revision = await saveWorkspace(accountHash, workspace);
+  return { workspace, revision, result };
+}
+
+function mutateWorkspace<T>(
+  accountHash: string,
+  change: (workspace: WorkspacePayload) => T
+): Promise<{ workspace: WorkspacePayload; revision: string; result: T }> {
+  return withWorkspaceLock(accountHash, () => mutateInLock(accountHash, change));
+}
+
+/** `mutateWorkspace` for the helpers that return the sidebar's view. */
+async function mutateState(
+  accountHash: string,
+  change: (workspace: WorkspacePayload) => void
+): Promise<StoredState> {
+  const { workspace, revision } = await mutateWorkspace(accountHash, change);
+  return workspaceToStoredState(workspace, revision);
+}
+
+export async function addFolder(
   accountHash: string,
   parentId: string | null,
   name: string
 ): Promise<Project> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  const { result } = await mutateWorkspace(accountHash, (workspace) => {
     const now = Date.now();
     const order = nextSiblingOrder(workspace, parentId);
 
@@ -943,9 +996,9 @@ export function addFolder(
     };
 
     workspace.projects[folder.id] = folder;
-    await saveWorkspace(accountHash, workspace);
     return folder;
   });
+  return result;
 }
 
 const MUTABLE_PROJECT_FIELDS = [
@@ -961,13 +1014,12 @@ const MUTABLE_PROJECT_FIELDS = [
   'order'
 ] as const;
 
-export function updateProjectMetadata(
+export async function updateProjectMetadata(
   accountHash: string,
   id: string,
   updates: Partial<Project>
 ): Promise<void> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  await mutateWorkspace(accountHash, (workspace) => {
     const existing = workspace.projects[id];
     if (!existing) {
       throw new Error(`Project not found: ${id}`);
@@ -979,10 +1031,7 @@ export function updateProjectMetadata(
         (merged as unknown as Record<string, unknown>)[field] = updates[field];
       }
     }
-    merged.updatedAt = Date.now();
-
     workspace.projects[id] = merged;
-    await saveWorkspace(accountHash, workspace);
   });
 }
 
@@ -1011,14 +1060,9 @@ export function upsertWorkspaceProject(
   accountHash: string,
   project: Project
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     const existing = workspace.projects[project.id];
-    workspace.projects[project.id] = existing
-      ? { ...existing, ...project, updatedAt: project.updatedAt ?? Date.now() }
-      : project;
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
+    workspace.projects[project.id] = existing ? { ...existing, ...project } : project;
   });
 }
 
@@ -1027,15 +1071,12 @@ export function setWorkspaceProjectPinned(
   projectId: string,
   isPinned: boolean
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     const project = workspace.projects[projectId];
     if (!project) {
       throw new Error('Project not found');
     }
-    workspace.projects[projectId] = { ...project, isPinned, updatedAt: Date.now() };
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
+    workspace.projects[projectId] = { ...project, isPinned };
   });
 }
 
@@ -1043,8 +1084,7 @@ export function deleteWorkspaceProject(
   accountHash: string,
   projectId: string
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     const doomed = new Set<string>([projectId]);
     let grew = true;
     while (grew) {
@@ -1072,9 +1112,6 @@ export function deleteWorkspaceProject(
         }
       }
     });
-
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1084,30 +1121,27 @@ export function moveWorkspaceChat(
   projectId: string | null,
   metadata?: { title?: string; lastUrl?: string; isPinned?: boolean }
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     const chats = workspace.chats ?? (workspace.chats = {});
     const existing = chats[conversationId];
     const isPinned = existing?.isPinned ?? metadata?.isPinned ?? false;
     if (projectId === null && !isPinned) {
       delete chats[conversationId];
-    } else {
-      const existingTitle = existing?.title?.trim();
-      const resolvedTitle =
-        existingTitle && existingTitle !== 'Untitled chat'
-          ? existingTitle
-          : metadata?.title?.trim() || existingTitle || '';
-      chats[conversationId] = {
-        conversationId,
-        title: resolvedTitle,
-        isPinned,
-        projectId,
-        updatedAt: Date.now(),
-        lastUrl: normalizeCanonicalChatUrl(existing?.lastUrl || metadata?.lastUrl, conversationId)
-      };
+      return;
     }
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
+    const existingTitle = existing?.title?.trim();
+    const resolvedTitle =
+      existingTitle && existingTitle !== 'Untitled chat'
+        ? existingTitle
+        : metadata?.title?.trim() || existingTitle || '';
+    chats[conversationId] = {
+      conversationId,
+      title: resolvedTitle,
+      isPinned,
+      projectId,
+      updatedAt: Date.now(),
+      lastUrl: normalizeCanonicalChatUrl(existing?.lastUrl || metadata?.lastUrl, conversationId)
+    };
   });
 }
 
@@ -1116,27 +1150,24 @@ export function setWorkspaceChatPinned(
   conversationId: string,
   isPinned: boolean
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     const chats = workspace.chats ?? (workspace.chats = {});
     const existing = chats[conversationId];
     if (!isPinned && !existing?.projectId) {
       delete chats[conversationId];
-    } else {
-      // A chat can be pinned before it ever gets a workspace record (e.g. pinned
-      // in Gemini's sidebar and then moved into a project): create the record so
-      // the pin state survives instead of being silently dropped.
-      chats[conversationId] = {
-        conversationId,
-        title: existing?.title ?? '',
-        isPinned,
-        projectId: existing?.projectId ?? null,
-        updatedAt: Date.now(),
-        lastUrl: normalizeCanonicalChatUrl(existing?.lastUrl, conversationId)
-      };
+      return;
     }
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
+    // A chat can be pinned before it ever gets a workspace record (e.g. pinned
+    // in Gemini's sidebar and then moved into a project): create the record so
+    // the pin state survives instead of being silently dropped.
+    chats[conversationId] = {
+      conversationId,
+      title: existing?.title ?? '',
+      isPinned,
+      projectId: existing?.projectId ?? null,
+      updatedAt: Date.now(),
+      lastUrl: normalizeCanonicalChatUrl(existing?.lastUrl, conversationId)
+    };
   });
 }
 
@@ -1144,8 +1175,7 @@ export function upsertWorkspaceChatRefs(
   accountHash: string,
   chats: ChatRef[]
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     const index = workspace.chats ?? (workspace.chats = {});
     chats.forEach((chat) => {
       const existing = index[chat.conversationId];
@@ -1164,8 +1194,6 @@ export function upsertWorkspaceChatRefs(
         lastUrl: normalizeCanonicalChatUrl(chat.lastUrl ?? existing?.lastUrl, chat.conversationId)
       };
     });
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
   });
 }
 
@@ -1173,25 +1201,145 @@ export function updateWorkspaceUiPrefs(
   accountHash: string,
   prefs: Partial<UiPrefs>
 ): Promise<StoredState> {
-  return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
+  return mutateState(accountHash, (workspace) => {
     workspace.uiPrefs = { ...normalizeUiPrefs(workspace.uiPrefs), ...prefs };
-    const revision = await saveWorkspace(accountHash, workspace);
-    return workspaceToStoredState(workspace, revision);
   });
 }
 
-export function updateWorkspacePrompts(
+export interface PromptLibraryDraft {
+  prompts: PromptTemplate[];
+  tagMeta?: Record<string, TagMeta>;
+}
+
+/**
+ * Changes the prompt library as it is stored now, so edits made in other tabs
+ * are kept. Returns the saved workspace.
+ */
+export async function mutateWorkspacePrompts(
   accountHash: string,
-  prompts: PromptTemplate[],
-  tagMeta?: Record<string, TagMeta>
-): Promise<void> {
+  change: (library: PromptLibraryDraft) => void
+): Promise<WorkspacePayload> {
+  const { workspace } = await mutateWorkspace(accountHash, (draft) => {
+    const library: PromptLibraryDraft = { prompts: draft.prompts, tagMeta: draft.tagMeta };
+    change(library);
+    draft.prompts = library.prompts;
+    draft.tagMeta = library.tagMeta;
+  });
+  return workspace;
+}
+
+/* ------------------------------------------------------------------ *
+ * Last synced state (`sync_base_*`)
+ * ------------------------------------------------------------------ */
+
+export function getSyncBaseKey(accountHash: string): string {
+  return `sync_base_${accountHash}`;
+}
+
+export async function getSyncBase(accountHash: string): Promise<SyncBase | null> {
+  const key = getSyncBaseKey(accountHash);
+  const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key] as Partial<SyncBase> | undefined;
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    projects: { ...raw.projects },
+    chats: { ...raw.chats },
+    prompts: { ...raw.prompts },
+    tags: { ...raw.tags }
+  };
+}
+
+/** `workspace` must be a state the server confirmed. */
+export async function saveSyncBase(accountHash: string, workspace: WorkspacePayload): Promise<void> {
+  await storageLocalSet({ [getSyncBaseKey(accountHash)]: toSyncBase(workspace) });
+}
+
+export async function removeSyncBase(accountHash: string): Promise<void> {
+  await storageLocalRemove(getSyncBaseKey(accountHash));
+}
+
+/* ------------------------------------------------------------------ *
+ * Safety copies taken before a conflict decision
+ * ------------------------------------------------------------------ */
+
+const SAFETY_KEY_PREFIX = 'workspace_safety_';
+const MAX_SAFETY_COPIES = 3;
+
+export interface SafetyCopy {
+  savedAt: number;
+  resolution: SyncResolution;
+  /** Encrypted like the workspace itself. */
+  envelope: LocalVaultEnvelope;
+}
+
+async function readSafetyCopies(accountHash: string): Promise<SafetyCopy[]> {
+  const key = `${SAFETY_KEY_PREFIX}${accountHash}`;
+  const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+  return Array.isArray(raw)
+    ? (raw as SafetyCopy[]).filter((copy) => isLocalVaultEnvelope(copy?.envelope))
+    : [];
+}
+
+/** Keeps the stored workspace; the caller holds the workspace lock. */
+export async function saveSafetyCopyInLock(accountHash: string, resolution: SyncResolution): Promise<void> {
+  // Makes sure the partition exists and is sealed.
+  await getWorkspaceInLock(accountHash);
+  const key = getWorkspaceKey(accountHash);
+  const envelope = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+  if (!isLocalVaultEnvelope(envelope)) return;
+  const copies = [{ savedAt: Date.now(), resolution, envelope }, ...(await readSafetyCopies(accountHash))];
+  await storageLocalSet({ [`${SAFETY_KEY_PREFIX}${accountHash}`]: copies.slice(0, MAX_SAFETY_COPIES) });
+}
+
+/** The account with the newest safety copy, preferring `accountHash`. */
+export async function findSafetyCopy(
+  accountHash?: string
+): Promise<{ accountHash: string; savedAt: number; resolution: SyncResolution } | null> {
+  const all = await storageLocalGet<Record<string, unknown>>(null);
+  const accounts = accountHash
+    ? [accountHash]
+    : Object.keys(all)
+        .filter((key) => key.startsWith(SAFETY_KEY_PREFIX))
+        .map((key) => key.slice(SAFETY_KEY_PREFIX.length));
+  let found: { accountHash: string; savedAt: number; resolution: SyncResolution } | null = null;
+  for (const account of accounts) {
+    const [copy] = await readSafetyCopies(account);
+    if (copy && (!found || copy.savedAt > found.savedAt)) {
+      found = { accountHash: account, savedAt: copy.savedAt, resolution: copy.resolution };
+    }
+  }
+  return found;
+}
+
+/**
+ * Brings back the workspace as it was before the last conflict decision. It is
+ * saved as a new edit, so the next sync uploads it. False without a copy.
+ */
+export function undoLastConflictDecision(accountHash: string): Promise<boolean> {
   return withWorkspaceLock(accountHash, async () => {
-    const workspace = await getWorkspaceUnlocked(accountHash, true);
-    workspace.schemaVersion = WORKSPACE_SCHEMA_VERSION;
-    workspace.prompts = prompts;
-    workspace.tagMeta = tagMeta;
-    await saveWorkspace(accountHash, workspace);
+    const [copy, ...rest] = await readSafetyCopies(accountHash);
+    if (!copy) return false;
+    const opened = await openWorkspaceEnvelope(accountHash, await requireRawIdentifier(accountHash), copy.envelope);
+    if (!opened) return false;
+    const restored = opened.payload;
+
+    await mutateInLock(accountHash, (workspace) => {
+      const now = Date.now();
+      // What comes back differently counts as edited now, so other devices take it.
+      const touch = <T extends { updatedAt: number }>(item: T, current: T | undefined): T =>
+        current && JSON.stringify(current) === JSON.stringify(item) ? item : { ...item, updatedAt: now };
+      const prompts = new Map(workspace.prompts.map((prompt) => [prompt.id, prompt]));
+      workspace.projects = Object.fromEntries(
+        Object.entries(restored.projects).map(([id, item]) => [id, touch(item, workspace.projects[id])])
+      );
+      workspace.chats = Object.fromEntries(
+        Object.entries(restored.chats ?? {}).map(([id, item]) => [id, touch(item, workspace.chats?.[id])])
+      );
+      workspace.prompts = restored.prompts.map((item) => touch(item, prompts.get(item.id)));
+      workspace.tagMeta = restored.tagMeta;
+    });
+
+    await storageLocalSet({ [`${SAFETY_KEY_PREFIX}${accountHash}`]: rest });
+    return true;
   });
 }
 

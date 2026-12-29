@@ -366,6 +366,9 @@ async function handleSyncPull(
   return { success: false, error: 'network_error', message: 'Sync pull failed.' };
 }
 
+/** Raised by "Delete all local data": pushes started before it record nothing. */
+let wipeGeneration = 0;
+
 const syncMetaWriteQueues = new Map<string, Promise<unknown>>();
 
 /** The only regular writer of `sync_meta_*`: read, change and write, one at a time per account. */
@@ -416,6 +419,7 @@ async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResp
   const denied = await checkHostPermission(target.origin);
   if (denied) return denied;
 
+  const generation = wipeGeneration;
   for (let attempt = 0; attempt <= PULL_RETRY_DELAYS_MS.length; attempt++) {
     try {
       const response = await fetchWithTimeout(target.endpoint, {
@@ -432,7 +436,7 @@ async function handleSyncPush(message: SyncPushMessage): Promise<SyncHandlerResp
         const parsed = SyncConfirmationSchema.safeParse(body);
         const pushedVersion = parsed.success ? parsed.data.version : data.version;
         const etag = response.headers?.get('ETag') ?? undefined;
-        await persistPushSyncMeta(accountId, pushedVersion, etag);
+        if (generation === wipeGeneration) await persistPushSyncMeta(accountId, pushedVersion, etag);
         return {
           success: true,
           data: { version: pushedVersion },
@@ -486,6 +490,16 @@ const inFlightAccountPushes = new Map<string, Promise<void>>();
 const inFlightPushVersions = new Map<string, number>();
 const lastCommittedPush = new Map<string, { version: number; baseVersion?: number }>();
 const pendingPushStorageQueues = new Map<string, Promise<void>>();
+
+/** After a wipe nothing queued may be sent or written back to storage. */
+function dropAllPendingPushes(): void {
+  wipeGeneration += 1;
+  for (const [accountId, entry] of pendingPushes) {
+    pendingPushes.delete(accountId);
+    resolveSupersededEntry(entry, entry.message.data.version);
+  }
+  lastCommittedPush.clear();
+}
 
 function serializePendingPushStorage(accountId: string, op: () => Promise<void>): Promise<void> {
   const prev = pendingPushStorageQueues.get(accountId) ?? Promise.resolve();
@@ -1053,6 +1067,8 @@ webext.runtime.onMessage.addListener((
     sendResponse({ success: false, error: 'forbidden', message: 'Unauthorized message sender.' });
     return false;
   }
+
+  if (message?.action === 'SYNC_DATA_WIPED') dropAllPendingPushes();
 
   if (message?.action === 'SYNC_STATUS_RELAY' || message?.action === 'SYNC_DATA_WIPED') {
     const forward: TabMessage = message.action === 'SYNC_STATUS_RELAY'
