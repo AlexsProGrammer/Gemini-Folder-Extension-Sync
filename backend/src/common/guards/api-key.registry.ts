@@ -7,6 +7,8 @@ const ACCOUNT_ID_PATTERN = /^[0-9a-f]{64}$/;
 const WILDCARD = '*';
 const LEGACY_NAME = 'default';
 const MIN_SECRET_LENGTH = 16;
+const RECOMMENDED_SECRET_LENGTH = 32;
+const PLACEHOLDER_PATTERN = /replace_with|changeme|example/i;
 
 export interface ApiKeyIdentity {
   readonly name: string;
@@ -30,7 +32,7 @@ interface RegistryEntry extends ApiKeyIdentity {
  *                                list of 64-char hex account hashes
  *
  * Fail-closed: startup aborts if a named key lacks _ACCOUNTS, a secret is too
- * short, an account id is malformed, or the same secret is assigned twice.
+ * short or still a placeholder, an account id is malformed, or the same secret is assigned twice.
  */
 @Injectable()
 export class ApiKeyRegistry {
@@ -67,15 +69,15 @@ export class ApiKeyRegistry {
     const secrets = new Map<string, string>();
     const accountLists = new Map<string, string>();
 
-    const legacy = process.env.API_KEY;
-    if (legacy !== undefined && legacy.length > 0) {
+    const legacy = process.env.API_KEY?.trim();
+    if (legacy) {
       secrets.set(LEGACY_NAME, legacy);
     }
 
     for (const [envName, value] of Object.entries(process.env)) {
       const keyMatch = KEY_ENV_PATTERN.exec(envName);
       if (keyMatch !== null && !keyMatch[1].endsWith('_ACCOUNTS')) {
-        secrets.set(keyMatch[1], value ?? '');
+        secrets.set(keyMatch[1], value?.trim() ?? '');
       }
 
       const accountsMatch = ACCOUNTS_ENV_PATTERN.exec(envName);
@@ -99,9 +101,20 @@ export class ApiKeyRegistry {
   }
 
   private register(name: string, secret: string, accountList: string | undefined): void {
+    const variable = name === LEGACY_NAME ? 'API_KEY' : `API_KEY_${name}`;
+    if (PLACEHOLDER_PATTERN.test(secret)) {
+      throw new Error(`${variable} is still a placeholder; set a real secret, e.g. \`openssl rand -base64 32\`.`);
+    }
+
     if (secret.length < MIN_SECRET_LENGTH) {
       throw new Error(
         `API key "${name}" is too short (${secret.length} chars); use at least ${MIN_SECRET_LENGTH} characters, e.g. \`openssl rand -base64 32\`.`
+      );
+    }
+
+    if (secret.length < RECOMMENDED_SECRET_LENGTH) {
+      this.logger.warn(
+        `${variable} is shorter than ${RECOMMENDED_SECRET_LENGTH} characters; replace it, e.g. with \`openssl rand -base64 32\`.`
       );
     }
 

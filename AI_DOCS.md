@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.9 (Extension) / 0.2.8 (Backend)
+Version: 2.3.0 (Extension) / 0.2.9 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -88,6 +88,17 @@ Version: 2.2.9 (Extension) / 0.2.8 (Backend)
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
 - **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+
+## Backend security (2.3.0 / 0.2.9)
+
+- **Shared setup:** `createAdapter()` and `configureApp(app)` in `src/configure-app.ts` are used by `main.ts` and the tests.
+- **Login check:** `onRequest` hook (`src/common/auth.hook.ts`) on `/api/v1/sync/`, before the body is read; `OPTIONS` is skipped. `401` unknown/missing key, `403` account not bound to the key, `429` + `Retry-After` after 20 failures per IP in 10 minutes. `ApiKeyGuard` remains as a second check.
+- **Rate limit:** 120/min per route, counted per key name (`KeyThrottlerGuard`), per IP without a key. nginx sample: `120r/m`, `burst=30`.
+- **Push rules (replace the 2.2.0 rule below):** once data exists, a missing or mismatched `baseVersion` or `version <= stored` is `409`, except an identical repeat. `version` > stored + 1,000,000, `version`/`baseVersion` > 1,000,000,000, or `updatedAt` > now + 1 day is `400`.
+- **Keys:** secrets are trimmed; values containing `replace_with`, `changeme` or `example` stop the start; below 32 characters logs a warning.
+- **`TRUST_PROXY`:** default `loopback,uniquelocal`. Hop counts are no longer supported (fall back to the default, with a warning); `true` logs a warning.
+- **Headers:** the backend sends no HSTS; the nginx sample hides the backend's security headers and sends its own.
+- **Repair:** `npm run account:reset-version -- <accountId>` saves the row to `reset-*.json` beside the database and deletes it; devices reseed after the `404`.
 
 ## Encryption formats and backups (2.2.8 / 0.2.7)
 

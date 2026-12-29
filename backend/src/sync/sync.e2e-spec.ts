@@ -2,14 +2,11 @@ import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Test } from '@nestjs/testing';
-import { ValidationPipe } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import helmet from '@fastify/helmet';
-import cors from '@fastify/cors';
 import supertest from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../app.module';
-import { parseTrustProxy } from '../main';
+import { configureApp, createAdapter, parseTrustProxy } from '../configure-app';
 
 const TEST_DB_PATH = join(tmpdir(), `gemini-sync-e2e-${process.pid}.db`);
 const ACCOUNT_ID = 'a'.repeat(64);
@@ -41,12 +38,8 @@ describe('Sync API (e2e)', () => {
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
-    app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter({ bodyLimit: 10485760 }));
-
-    await app.register(helmet);
-    await app.register(cors, { origin: true });
-
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+    app = moduleRef.createNestApplication<NestFastifyApplication>(createAdapter());
+    await configureApp(app);
 
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
@@ -278,7 +271,7 @@ describe('parseTrustProxy', () => {
     expect(parseTrustProxy('   ')).toEqual(['loopback', 'uniquelocal']);
     expect(parseTrustProxy('true')).toBe(true);
     expect(parseTrustProxy('FALSE')).toBe(false);
-    expect(parseTrustProxy('1')).toBe(1);
+    expect(parseTrustProxy('1')).toEqual(['loopback', 'uniquelocal']);
     expect(parseTrustProxy('127.0.0.1')).toBe('127.0.0.1');
     expect(parseTrustProxy('127.0.0.1, 172.18.0.1')).toEqual(['127.0.0.1', '172.18.0.1']);
   });

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0 (Extension) / 0.2.9 (Backend) — Backend Security
+
+- **Before updating the backend: every device needs extension 2.2.0 or newer.** Older versions can only get conflicts.
+- **Placeholder API keys are refused:** The server does not start if a key contains `replace_with`, `changeme` or `example`. All keys in `.env.example` are now commented out. Keys shorter than 32 characters log a warning.
+- **Login is checked before the upload is read.** More than 20 failed logins per IP in 10 minutes are blocked for a while. Failed logins and successful pushes are logged.
+- **Stricter versions:** A push without `baseVersion` can no longer overwrite data, and implausible version numbers or dates are rejected. `npm run account:reset-version -- <accountId>` unblocks an account.
+- **Rate limits:** Counted per API key, so devices behind one connection do not block each other. The nginx sample allows 120 requests per minute.
+- **`TRUST_PROXY`:** A number (hop count) is no longer supported and falls back to the default.
+- **Updated packages** with known high-severity problems (Fastify).
+- **nginx sample:** HSTS no longer includes subdomains, and security headers are sent once. **Copy the new config to your server** (keep your domain names).
+- **Extension:** Version number only, no changes.
+
 ## 2.2.9 (Extension) / 0.2.8 (Backend) — Stronger Encryption
 
 - **Before updating: every device needs 2.2.8 or newer.** Older versions cannot read the new format and report a wrong passphrase.

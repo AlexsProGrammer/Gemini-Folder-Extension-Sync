@@ -119,6 +119,10 @@ The Prompt Library uses the color roles, typography scale, and form structure fr
 
 ## Current Version
 
+### v2.3.0 — Backend Security
+
+Backend release; the extension only changes its version number. See [CHANGELOG.md](../CHANGELOG.md).
+
 ### v2.2.9 — Stronger Encryption
 
 PBKDF2 with 600,000 rounds and a random salt, and **Change passphrase**. Every device needs v2.2.8 or newer. See [CHANGELOG.md](../CHANGELOG.md).

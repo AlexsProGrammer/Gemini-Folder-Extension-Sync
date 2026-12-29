@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Get,
   Inject,
+  Logger,
   NotFoundException,
   Param,
   Post,
@@ -23,6 +24,8 @@ const ACCOUNT_ID_PATTERN = /^[0-9a-f]{64}$/;
 @Controller('api/v1/sync')
 @UseGuards(ApiKeyGuard)
 export class SyncController {
+  private readonly logger = new Logger(SyncController.name);
+
   constructor(@Inject(SyncService) private readonly syncService: SyncService) {}
 
   @Get(':accountId')
@@ -63,6 +66,9 @@ export class SyncController {
     this.assertAccountAccess(request, accountId);
 
     const confirmation = this.syncService.upsertBlob(accountId, dto);
+    this.logger.log(
+      `Push: key=${request.apiKeyIdentity?.name} account=${accountId.slice(0, 8)} version=${confirmation.version}`
+    );
     reply.header('ETag', this.formatETag(confirmation.version, confirmation.updatedAt));
     return confirmation;
   }

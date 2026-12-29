@@ -1,11 +1,12 @@
 {
   "name": "gemini-sync-backend",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Zero-knowledge encrypted workspace sync service for the Gemini workspace extension.",
   "private": true,
   "scripts": {
     "build": "nest build",
     "start": "node dist/main.js",
+    "account:reset-version": "node dist/scripts/reset-version.js",
     "start:dev": "tsx watch src/main.ts",
     "lint": "tsc -p tsconfig.json --noEmit",
     "test:e2e": "vitest run",

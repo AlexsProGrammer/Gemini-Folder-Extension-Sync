@@ -117,4 +117,32 @@ describe('ApiKeyRegistry', () => {
       expect(registry.resolve('anything')).toBeNull();
     });
   });
+
+  it.each(['replace_with_a_long_random_secret', 'ChangeMe_1234567890', 'my-EXAMPLE-secret-value'])(
+    'rejects the placeholder %s and names the variable without its value',
+    (secret) => {
+      withEnv({ API_KEY: undefined, API_KEY_ALICE: secret, API_KEY_ALICE_ACCOUNTS: '*' }, () => {
+        let message = '';
+        try {
+          new ApiKeyRegistry();
+        } catch (error) {
+          message = (error as Error).message;
+        }
+        expect(message).toMatch(/^API_KEY_ALICE is still a placeholder/);
+        expect(message).not.toContain(secret);
+      });
+    }
+  );
+
+  it('rejects a placeholder legacy key', () => {
+    withEnv({ API_KEY: 'replace_with_a_long_random_secret' }, () => {
+      expect(() => new ApiKeyRegistry()).toThrow(/^API_KEY is still a placeholder/);
+    });
+  });
+
+  it('removes spaces around secrets', () => {
+    withEnv({ API_KEY: '  spaced_secret_for_testing  ' }, () => {
+      expect(new ApiKeyRegistry().resolve('spaced_secret_for_testing')).not.toBeNull();
+    });
+  });
 });
