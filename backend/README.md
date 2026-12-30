@@ -153,6 +153,10 @@ Development with hot reload:
 npm run start:dev
 ```
 
+`npm run check` runs the type check, the tests and an audit of the runtime packages.
+
+`npm audit` (all packages) still reports 4 moderate findings. All are one old `esbuild` inside `drizzle-kit` (through `@esbuild-kit`), for which the current `drizzle-kit` release has no fix. The problem is in esbuild's development web server, which `drizzle-kit` does not start. `drizzle-kit` is a development tool and is not in the Docker image's runtime packages.
+
 ## Unblocking an Account
 
 If a bad push left an account with a version number that devices cannot get past:

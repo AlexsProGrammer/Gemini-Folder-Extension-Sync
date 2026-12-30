@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.3.2 (Extension) / 0.3.1 (Backend)
+Version: 2.3.3 (Extension) / 0.3.2 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -87,7 +87,7 @@ Version: 2.3.2 (Extension) / 0.3.1 (Backend)
 - **Host permission grant flow:** `grant-permission.html` (`src/grantPermission.ts`) is the fallback that requests optional host permissions synchronously on button click to preserve user-gesture activation in Chrome & Firefox MV3.
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
-- **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+- **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'loopback,uniquelocal'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
 
 ## Backend security (2.3.0 / 0.2.9)
 
@@ -138,6 +138,14 @@ Version: 2.3.2 (Extension) / 0.3.1 (Backend)
 - **Messages:** `SYNC_OPEN_SETTINGS_PAGE { accountId? }` → `{ opened, error? }`; `SYNC_STATUS_RELAY { detail }` → other Gemini tabs receive `SYNC_STATUS_CHANGED { detail }`; `SYNC_DATA_WIPED` → Gemini tabs receive it and reload. Replaces `BroadcastChannel('gp-sync-coord')`.
 - **Sender check:** own extension ID and `sender.url` required (Gemini or own page). `SYNC_SESSION_CLEAR`, `SYNC_CHECK_PERMISSION`, `SYNC_OPEN_PERMISSION_PAGE`, `SYNC_DATA_WIPED`: own pages only.
 - **`http://` rule:** `checkServerUrl()` (`src/shared/serverOrigin.ts`) allows it for `localhost`, `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `*.local`, `::1`, `fc00::/7`, `fe80::/10`. Otherwise pull, push and enqueue return error kind `insecure_url`, which pauses the account.
+
+## Tooling (2.3.3 / 0.3.2)
+
+- No storage keys, messages, routes or data formats changed.
+- **Node:** the extension tools need `^22.12.0 || >=24.0.0`.
+- **Build:** `scripts/build.mjs [--target=chrome|firefox] [--watch]` (Vite 8, one IIFE per entry, `import.meta` defined as `{}`); there is no `vite.config.ts`. `public/` changes are not watched on their own.
+- **Package:** `scripts/package.mjs --target=chrome|firefox` → `release/{store|firefox}-upload-<version>-<stamp>/gemini-projects-<version>-{webstore|firefox}-<stamp>.zip`. Contains manifest-referenced files and the permission and settings pages only.
+- **Check:** `npm run check` in both parts.
 
 ## Gemini integration (2.3.2 / 0.3.1)
 

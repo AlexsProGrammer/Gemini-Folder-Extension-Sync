@@ -8,7 +8,7 @@ A heavily upgraded fork of [linyushuo0818/gemini-folder-extension](https://githu
 
 ### 1. Browser extension
 
-Build both targets once (`extension/dist/chrome` and `extension/dist/firefox`):
+Build both targets once (`extension/dist/chrome` and `extension/dist/firefox`). The build needs Node.js 22.12 or newer:
 
 ```bash
 cd extension
@@ -36,7 +36,6 @@ npm run build:all
      Compress-Archive -Path extension\dist\firefox\* -DestinationPath extension\dist\firefox.zip -Force
      Rename-Item extension\dist\firefox.zip firefox.xpi
      ```
-     *(On Windows, `npm run package:firefox` also produces a clean upload ZIP without source maps under `extension/release/`.)*
 2. Enable unsigned extensions (**Firefox Developer Edition, Nightly, ESR, or Zen Browser** — standard release Firefox ignores this setting):
    - Open `about:config` and accept the risk warning.
    - Search for `xpinstall.signatures.required` and toggle it to **`false`**.
@@ -44,6 +43,8 @@ npm run build:all
 
 **Option C — Temporary load (works on standard Firefox, no flags):**
 - Open `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on…* → select `extension/dist/firefox/manifest.json`. The extension stays loaded until the browser restarts.
+
+`npm run package:firefox` and `npm run package:store` (Chrome) create clean upload ZIPs without source maps under `extension/release/`.
 
 #### Chrome / Chromium (Chrome, Brave, Edge)
 
@@ -175,12 +176,13 @@ Details and the full key registry behavior: [`backend/README.md`](backend/README
 ## Development
 
 ```bash
-# Typecheck + tests
-cd extension && npx tsc --noEmit
-cd backend   && npx tsc --noEmit && npx vitest run
+# Typecheck, tests and an audit of the runtime packages
+(cd extension && npm run check)
+(cd backend   && npm run check)
 
-# Build both browser targets
-cd extension && npm run build:all
+# Build both browser targets; `npm run dev` rebuilds them on every change
+(cd extension && npm run build:all)
+(cd backend   && npm run build)
 ```
 
 ### Updating the Upstream Subtree

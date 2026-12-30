@@ -326,8 +326,8 @@ describe('http:// servers', () => {
 });
 
 describe('packaging', () => {
-  it.each(['scripts/package-store.mjs', 'scripts/package-firefox.ps1'])('%s includes the settings page', (script) => {
-    const source = readFileSync(script, 'utf8');
+  it('includes the settings page', () => {
+    const source = readFileSync('scripts/package.mjs', 'utf8');
     expect(source).toContain('settings.html');
     expect(source).toContain('settings.js');
   });

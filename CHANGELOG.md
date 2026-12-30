@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.3 (Extension) / 0.3.2 (Backend) — Tooling and Docs
+
+- **No change in how the extension or the server behaves.**
+- **Updated build tools:** Vite 8 and Vitest 5. The extension has no known vulnerable packages left, the backend 4 moderate ones in a development tool (see `backend/README.md`).
+- **To build:** Node.js 22.12 or newer. Run `npm ci` again in both folders.
+- **Firefox package without PowerShell:** `npm run package:firefox` works on Linux, macOS and Windows. The two `.ps1` scripts are gone.
+- **`npm run dev`** now rebuilds the complete extension for both browsers.
+- **`npm run check`** in both folders runs the type check, the tests and an audit of the shipped packages.
+- **Docs:** Removed the conflict countdown that no longer exists and corrected the `TRUST_PROXY` default.
+
 ## 2.3.2 (Extension) / 0.3.1 (Backend) — Gemini Integration
 
 - **Deleted instructions stay deleted:** If you remove the project instructions from the message by hand, they are not added again in that chat. After sending a message they are added as before.
