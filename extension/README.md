@@ -35,10 +35,10 @@ Every project now has a **Workspace drawer** (open it via the instructions icon 
 
 Optional, self-hosted, zero-knowledge sync of your entire workspace across devices and browsers:
 
-- **How it works** — the workspace (projects, subfolders, notes, system prompts, prompt library) is encrypted in the browser with AES-GCM-256 using a key derived from your passphrase (PBKDF2, 310,000 iterations, SHA-256). Only opaque ciphertext and IV are sent to the server — the backend can never read your data, and your passphrase is never transmitted or stored.
+- **How it works** — the workspace (projects, subfolders, notes, system prompts, prompt library) is encrypted in the browser with AES-GCM-256 using a key derived from your passphrase (PBKDF2, 600,000 iterations, SHA-256, random salt per account). Only opaque ciphertext and IV are sent to the server — the backend can never read your data, and your passphrase is never transmitted or stored.
 - **Multi-account isolation** — each Google account (`/u/0/`, `/u/1/`, …) gets its own workspace, identified only by a locally computed SHA-256 hash. Raw email addresses never leave the browser.
 - **Local-first** — every change saves locally immediately; pushes are debounced (750 ms) in the background. Pulls happen automatically on window focus and on network reconnect. When the server is unreachable, the sidebar keeps rendering the locally saved folders/projects (the sync badge reports "offline/error" but your data stays). An empty or reset server state never wipes a populated local workspace — local data is kept and the server is re-seeded from it instead.
-- **Conflict resolution** — when two devices change the same workspace, a modal offers *Use Newest*, *Merge Both*, *Keep This Device*, or *Keep Other Device*. A 10-second countdown auto-resolves with "Use Newest" and pauses while you hover.
+- **Conflict resolution** — when two devices change the same workspace, a modal offers *Use Newest*, *Merge Both*, *Keep This Device*, or *Keep Other Device*.
 - **Sync status badge** — a live pill in the panel header shows Synced / Syncing / Offline / Conflict / Error / Unconfigured; click it to open settings.
 - **Header badges** — the panel header carries **Prompts** (opens the prompt library with a live count of saved prompts), **Sync now**, and **Settings** (feature switches, sync status and **Open sync settings**).
 - **Sync settings page** — an extension page (also reachable through the browser's extension options) with backup/restore, local-data wipe, server URL, API key, a Test Connection button (distinguishes unreachable server vs. invalid key), and a global-or-per-account passphrase switcher with masked inputs and reveal toggles.
@@ -62,7 +62,7 @@ On touch-first devices the UI automatically adapts (detected via UA, touch and p
 - Project/folder/chat action buttons are **always visible** instead of hover-revealed.
 - Larger touch targets: 40px rows, 36px row actions, 44px menu items, 32px header badges.
 - Create/edit, project-details and picker dialogs render as **full-width scrollable sheets**; the icon grid wraps to 5 columns per row.
-- The **Settings** and **conflict resolution** dialogs become full-width bottom-sheet-like dialogs with 16px inputs (no focus zoom) and safe-area padding; conflict countdown also pauses on touch.
+- The **Settings** and **conflict resolution** dialogs become full-width bottom-sheet-like dialogs with 16px inputs (no focus zoom) and safe-area padding.
 - The **Project Workspace drawer** goes edge-to-edge with safe-area padding.
 - Toasts are bottom-centered and respect `env(safe-area-inset-bottom)`.
 - Sync is mobile-robust: pulls resume on `visibilitychange`/`pageshow` (not just window focus), and pending debounced pushes are flushed immediately when the tab is hidden or unloaded so app switching never loses edits.
@@ -111,13 +111,33 @@ Download the latest zip from the [GitHub Releases](https://github.com/linyushuo0
 
 ## Build and package
 
-Run `npm ci`, `npm run lint`, `npm test`, then `npm run package:store`. Packaging uses Node.js and the system `zip` utility on macOS/Linux, or PowerShell on Windows. The release ZIP contains only manifest-referenced runtime scripts and icons; source maps, unused legacy scripts, local data and development notes are excluded. Generated files stay under `release/` and are not committed.
+Run `npm ci`, `npm run check` (types, tests, audit of the shipped packages), then `npm run package:store` (Chrome) or `npm run package:firefox`. This needs Node.js 22.12 or newer. Packaging uses the system `zip` utility on macOS/Linux, or PowerShell's `Compress-Archive` on Windows. The release ZIP contains only manifest-referenced runtime scripts and icons; source maps, unused legacy scripts, local data and development notes are excluded. Generated files stay under `release/` and are not committed.
 
-For local testing, build first and load the folder containing the generated `manifest.json`. In this development workspace, the built runtime is synchronized to the sibling `chrome/` folder. Disable the Web Store installation before enabling the unpacked build to avoid duplicate injections. The two extension IDs have separate local storage; disabling the store build preserves its data. After local validation, create a separate upload ZIP with `npm run package:store`.
+For local testing, build first and load the folder containing the generated `manifest.json`. In this development workspace, the built runtime is synchronized to the sibling `chrome/` folder. Disable the Web Store installation before enabling the unpacked build to avoid duplicate injections. The two extension IDs have separate local storage; disabling the store build preserves its data. After local validation, create a separate upload ZIP with `npm run package:store`. While developing, `npm run dev` rebuilds both targets on every change.
 
 The Prompt Library uses the color roles, typography scale, and form structure from the [MCP Apps for Claude UI kit](https://www.figma.com/community/file/1597641111449594397/mcp-apps-for-claude): 14px body text, 40px inputs, 36px buttons, and 16px textarea padding. Forms use the Primary surface with separate container, control, and secondary-button border strengths. Fonts use system fallbacks when Google Sans Flex or JetBrains Mono is unavailable; no font files are bundled. Peer headings in the library, prompt editors, and project dialogs share the same 24px sans-serif type with weight 600. The unified sans headings and 28px panel, 16px row, and 12px control corners are project adaptations rather than the kit's default desktop component specifications.
 
 ## Current Version
+
+### v2.3.3 — Tooling and Docs
+
+Updated build tools, and both release packages can be built on Linux, macOS and Windows. See [CHANGELOG.md](../CHANGELOG.md).
+
+### v2.3.1 — Restore an Earlier Version
+
+The sync settings page can restore any version your server kept (backend 0.3.0 or newer). See [CHANGELOG.md](../CHANGELOG.md).
+
+### v2.3.0 — Backend Security
+
+Backend release; the extension only changes its version number. See [CHANGELOG.md](../CHANGELOG.md).
+
+### v2.2.9 — Stronger Encryption
+
+PBKDF2 with 600,000 rounds and a random salt, and **Change passphrase**. Every device needs v2.2.8 or newer. See [CHANGELOG.md](../CHANGELOG.md).
+
+### v2.2.8 — Encrypted Backups
+
+Backup files can be encrypted, new passphrases need 12 characters, and the new encryption format can be read. Install it on every device before the next version. See [CHANGELOG.md](../CHANGELOG.md).
 
 ### v2.2.7 — Data Safety and Merging
 
@@ -163,7 +183,7 @@ Automatic merging with synced deletions, undo for conflict decisions, and no mor
 - Mobile support for Firefox for Android and Chromium-based mobile browsers, with a touch-tuned UI (`src/shared/env.ts` detection; always-visible actions, full-width sheets, safe-area insets, visibility-driven sync).
 - Hierarchical projects & nested subfolders with persistent per-account collapse state and Move to… reparenting.
 - Project Workspace drawer with autosaving System Prompts (auto-injected into new chats, with in-composer Remove pill) and Project Notes.
-- Zero-knowledge AES-GCM-256 sync engine (PBKDF2 key derivation) with debounced local-first pushes, auto-pull on focus/reconnect, and a 4-way conflict modal with 10-second auto-resolution countdown.
+- Zero-knowledge AES-GCM-256 sync engine (PBKDF2 key derivation) with debounced local-first pushes, auto-pull on focus/reconnect, and a 4-way conflict modal.
 - Multi-account identity engine: SHA-256-hashed, fully partitioned workspaces per Google account, with legacy flat-data auto-migration.
 - Sync Settings modal (server URL, API key with masked inputs, connection tester, global/per-account passphrase switcher) and live sync status badge in the panel header.
 - Panel header badge row: **Prompts** pill (opens the prompt library, live saved-prompt count, add/edit/search), **Config** pill (sync settings) and a **Settings** gear pill with data Export/Import and the Delete-all-local-data danger zone (moved out of the sync modal; Backup/Restore buttons also left the project dialog for the new home).

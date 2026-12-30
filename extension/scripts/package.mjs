@@ -4,29 +4,49 @@ import { dirname, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const FIREFOX_ID = 'gemini-folder-sync@pro-grammer.de';
+const REQUIRED_PAGES = ['grant-permission.html', 'grant-permission.js', 'settings.html', 'settings.js'];
+
+const target = process.argv.slice(2).find((arg) => arg.startsWith('--target='))?.slice('--target='.length);
+if (target !== 'chrome' && target !== 'firefox') {
+  throw new Error('Usage: node scripts/package.mjs --target=chrome|firefox');
+}
+
 function run(command, args, cwd = root) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited with status ${result.status}`);
 }
 
-run(process.execPath, [resolve(root, 'scripts/build.mjs'), '--target=chrome']);
-const dist = resolve(root, 'dist/chrome');
+run(process.execPath, [resolve(root, 'scripts/build.mjs'), `--target=${target}`]);
+const dist = resolve(root, 'dist', target);
 const manifest = JSON.parse(await readFile(resolve(dist, 'manifest.json'), 'utf8'));
 if (!/^\d+(?:\.\d+){0,3}$/.test(manifest.version)) throw new Error('Invalid extension version');
-if (manifest.background?.service_worker !== 'background.js') {
-  throw new Error('Expected Chrome manifest background.service_worker to be "background.js"');
+if (target === 'chrome') {
+  if (manifest.background?.service_worker !== 'background.js') {
+    throw new Error('Expected Chrome manifest background.service_worker to be "background.js"');
+  }
+  if (manifest.browser_specific_settings) {
+    throw new Error('Unexpected browser_specific_settings in Chrome manifest');
+  }
+} else {
+  if (manifest.browser_specific_settings?.gecko?.id !== FIREFOX_ID) {
+    throw new Error(`Unexpected browser_specific_settings.gecko.id: ${manifest.browser_specific_settings?.gecko?.id}`);
+  }
+  if (!manifest.background?.scripts?.length) {
+    throw new Error('Expected Firefox manifest background.scripts to be populated');
+  }
 }
-if (manifest.browser_specific_settings) {
-  throw new Error('Unexpected browser_specific_settings in Chrome manifest');
-}
+
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-const output = resolve(root, `release/store-upload-${manifest.version}-${stamp}`);
+const prefix = target === 'chrome' ? 'store-upload' : 'firefox-upload';
+const suffix = target === 'chrome' ? 'webstore' : 'firefox';
+const output = resolve(root, `release/${prefix}-${manifest.version}-${stamp}`);
 const unpacked = resolve(output, 'unpacked');
-const archive = resolve(output, `gemini-projects-${manifest.version}-webstore-${stamp}.zip`);
+const archive = resolve(output, `gemini-projects-${manifest.version}-${suffix}-${stamp}.zip`);
 
 // Package only manifest-referenced resources and dynamic extension pages, excluding source maps and dev files.
-const files = new Set(['manifest.json', 'grant-permission.html', 'grant-permission.js', 'settings.html', 'settings.js']);
+const files = new Set(['manifest.json', ...REQUIRED_PAGES]);
 if (manifest.background?.service_worker) files.add(manifest.background.service_worker);
 for (const script of manifest.background?.scripts ?? []) files.add(script);
 for (const script of manifest.content_scripts ?? []) {
@@ -44,13 +64,13 @@ for (const file of files) {
       || stat.isSymbolicLink() || resolvedPath.startsWith('..') || isAbsolute(resolvedPath)) {
     throw new Error(`Invalid package resource: ${file}`);
   }
-  const target = resolve(unpacked, path);
-  await mkdir(dirname(target), { recursive: true });
+  const destination = resolve(unpacked, path);
+  await mkdir(dirname(destination), { recursive: true });
   if (file.endsWith('.js')) {
     const text = await readFile(source, 'utf8');
-    await writeFile(target, text.replace(/^\/\/# sourceMappingURL=.*(?:\r?\n|$)/gm, ''));
+    await writeFile(destination, text.replace(/^\/\/# sourceMappingURL=.*(?:\r?\n|$)/gm, ''));
   } else {
-    await copyFile(source, target);
+    await copyFile(source, destination);
   }
 }
 

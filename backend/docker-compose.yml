@@ -20,4 +20,34 @@ services:
       DB_PATH: /app/data/sync.db
       LOG_LEVEL: ${LOG_LEVEL:-info}
       TRUST_PROXY: ${TRUST_PROXY:-loopback,uniquelocal}
+      # npm (used for account:reset-version) cannot write logs, see read_only.
+      npm_config_logs_max: "0"
+      npm_config_update_notifier: "false"
     restart: unless-stopped
+    # Forwards SIGTERM to the server, which closes the database and exits.
+    init: true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:' + process.env.PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Only ./data and /tmp are writable.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

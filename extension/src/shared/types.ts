@@ -260,6 +260,11 @@ export interface SyncPushMessage {
   serverUrl: string;
   apiKey: string;
   data: EncryptedSyncEnvelope;
+  /**
+   * Leave `sync_meta` and the push history untouched. Open tabs then treat the
+   * upload like one from another device (used to change the passphrase).
+   */
+  keepMeta?: boolean;
 }
 
 export interface SyncEnqueuePushMessage {
@@ -302,7 +307,33 @@ export type SyncSessionWriteResult =
   | { ok: true; persistedInSession: boolean }
   | { ok: false; error: string };
 
+/** One earlier version on the server, without its content. */
+export interface SyncHistoryEntry {
+  id: number;
+  version: number;
+  /** When that version was saved. */
+  updatedAt: number;
+  /** When a newer version replaced it on the server. */
+  replacedAt: number;
+  size: number;
+}
+
+export interface SyncHistoryBlob extends RemoteSyncBlob {
+  id: number;
+  replacedAt: number;
+}
+
+/** Without `id` the list, with it that version. Own pages only. */
+export interface SyncHistoryMessage {
+  action: 'SYNC_HISTORY';
+  accountId: string;
+  serverUrl: string;
+  apiKey: string;
+  id?: number;
+}
+
 export type SyncMessage =
+  | SyncHistoryMessage
   | SyncMetaUpdateMessage
   | SyncPullMessage
   | SyncPushMessage

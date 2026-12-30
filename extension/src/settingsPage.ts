@@ -3,19 +3,22 @@
  * and the data wipe are handled here, where the Gemini page cannot read them.
  */
 import { getRawIdentifierForHash } from './shared/account';
-import { exportAllData, triggerImport } from './shared/backup';
-import { deriveWorkspaceKey, testPassphrase } from './shared/crypto';
+import { exportAllData, importData, triggerImport, type ImportResult } from './shared/backup';
+import { generatePassphrase, MIN_NEW_PASSPHRASE_LENGTH, SyncKey } from './shared/crypto';
+import { changePassphrase } from './shared/passphraseChange';
 import { requestOriginPermissionSync } from './shared/permissionRequest';
+import { listVersions, openVersion, restoreVersion, WrongPassphraseError } from './shared/restore';
 import { checkServerUrl, hasServerPermission, toPermissionPattern } from './shared/serverOrigin';
 import {
   clearSessionPassphrases,
   findSafetyCopy,
   getSyncSettings,
+  listKnownAccounts,
   saveSyncSettings,
   undoLastConflictDecision
 } from './shared/storage';
 import { openServerHostPermissionPage, requestRemotePull } from './shared/syncClient';
-import type { SyncApiResponse, SyncSettings } from './shared/types';
+import type { SyncApiResponse, SyncSettings, WorkspacePayload } from './shared/types';
 import {
   WIPE_MARKER_KEY,
   errorMessage,
@@ -74,6 +77,18 @@ export async function initSettingsPage(): Promise<void> {
   const serverUrlInput = element<HTMLInputElement>('gp-server-url');
   const apiKeyInput = element<HTMLInputElement>('gp-api-key');
   const passphraseInput = element<HTMLInputElement>('gp-passphrase');
+  const generateButton = element<HTMLButtonElement>('gp-generate');
+  const encryptedExport = element<HTMLInputElement>('gp-export-encrypted');
+  const readableExport = element<HTMLInputElement>('gp-export-readable');
+  const exportPassphrase = element<HTMLInputElement>('gp-export-passphrase');
+  const exportRepeat = element<HTMLInputElement>('gp-export-repeat');
+  const importPassphrase = element<HTMLInputElement>('gp-import-passphrase');
+  const decryptButton = element<HTMLButtonElement>('gp-import-decrypt');
+  const oldPassphrase = element<HTMLInputElement>('gp-old-passphrase');
+  const newPassphrase = element<HTMLInputElement>('gp-new-passphrase');
+  const repeatPassphrase = element<HTMLInputElement>('gp-repeat-passphrase');
+  const changeButton = element<HTMLButtonElement>('gp-change');
+  const changeResult = element('gp-change-result');
   const globalToggle = element<HTMLInputElement>('gp-global-passphrase');
   const rememberToggle = element<HTMLInputElement>('gp-remember-passphrase');
   const urlNotice = element('gp-url-notice');
@@ -114,6 +129,7 @@ export async function initSettingsPage(): Promise<void> {
     element('gp-passphrase-label').textContent =
       global || !accountId ? 'Master encryption passphrase' : `Passphrase for ${accountLabel}`;
     passphraseInput.disabled = !global && !accountId;
+    generateButton.disabled = passphraseInput.disabled;
   }
 
   function fillPassphrase(settings: SyncSettings): void {
@@ -213,19 +229,118 @@ export async function initSettingsPage(): Promise<void> {
       next.globalPassphrase = current.globalPassphrase;
     }
 
+    // A passphrase already in use stays valid, however short it is.
+    let existing = [current.globalPassphrase, ...Object.values(current.accountPassphrases)].includes(passphrase);
     if (accountId) {
       const probe = await requestRemotePull({ serverUrl: url, apiKey }, accountId);
       if (probe.success && 'data' in probe) {
-        const key = await deriveWorkspaceKey(passphrase, accountId);
-        if (!(await testPassphrase(probe.data.ciphertext, probe.data.iv, key))) {
-          show(saveResult, 'Wrong encryption passphrase for existing server data. Enter the passphrase used on your other device.', 'error');
+        show(saveResult, 'Unlocking…');
+        const key = await SyncKey.create(passphrase, accountId);
+        if (!(await key.verifies(probe.data.ciphertext, probe.data.iv))) {
+          show(saveResult, 'Wrong encryption passphrase for existing server data. Enter the passphrase used on your other device. To set a different one, use "Change passphrase".', 'error');
           return;
         }
+        existing = true;
       }
     }
+    const short = passphrase.length > 0 && passphrase.length < MIN_NEW_PASSPHRASE_LENGTH;
+    if (short && !existing) {
+      show(
+        saveResult,
+        `A new passphrase needs at least ${MIN_NEW_PASSPHRASE_LENGTH} characters. To enter a shorter one that is already in use, open this page from Gemini.`,
+        'error'
+      );
+      return;
+    }
     await saveSyncSettings(next);
-    show(saveResult, 'Saved. Open Gemini tabs sync with these settings now.', 'ok');
+    show(
+      saveResult,
+      'Saved. Open Gemini tabs sync with these settings now.' +
+        (short ? ` Your passphrase is shorter than ${MIN_NEW_PASSPHRASE_LENGTH} characters; consider changing it under "Change passphrase".` : ''),
+      'ok'
+    );
   }
+
+  /** Puts a new passphrase into the field and shows it, so it can be copied. */
+  function offerPassphrase(input: HTMLInputElement, result: HTMLElement): string {
+    const passphrase = generatePassphrase();
+    input.value = passphrase;
+    input.type = 'text';
+    show(result, 'Store this passphrase somewhere safe before saving. It cannot be recovered.');
+    return passphrase;
+  }
+
+  generateButton.addEventListener('click', () => {
+    offerPassphrase(passphraseInput, saveResult);
+    element('gp-toggle-passphrase').textContent = 'Hide';
+  });
+
+  element('gp-generate-new').addEventListener('click', () => {
+    repeatPassphrase.value = offerPassphrase(newPassphrase, changeResult);
+  });
+
+  async function change(oldValue: string, newValue: string): Promise<void> {
+    const settings = await getSyncSettings();
+    const useGlobal = settings.useGlobalPassphrase;
+    if (!settings.serverUrl || !settings.apiKey || (!useGlobal && !accountId)) {
+      return show(changeResult, 'Save your settings first, then change the passphrase.', 'error');
+    }
+    const stored = useGlobal ? settings.globalPassphrase : settings.accountPassphrases[accountId];
+    if (stored && stored !== oldValue) return show(changeResult, 'The current passphrase is wrong.', 'error');
+    // One passphrase for all accounts: every account of this browser is converted.
+    const accounts = useGlobal
+      ? [...new Set([...(await listKnownAccounts()), ...(accountId ? [accountId] : [])])]
+      : [accountId];
+
+    const changed = await changePassphrase(
+      { serverUrl: settings.serverUrl, apiKey: settings.apiKey },
+      accounts,
+      accountId || undefined,
+      oldValue,
+      newValue,
+      !stored
+    );
+
+    await saveSyncSettings({
+      ...settings,
+      ...(useGlobal
+        ? { globalPassphrase: newValue }
+        : { accountPassphrases: { ...settings.accountPassphrases, [accountId]: newValue } })
+    });
+    for (const input of [oldPassphrase, newPassphrase, repeatPassphrase]) input.value = '';
+    fillPassphrase(await getSyncSettings());
+    show(
+      changeResult,
+      `Passphrase changed (${changed} account${changed === 1 ? '' : 's'} encrypted again). Enter the new one on your other devices.`,
+      'ok'
+    );
+  }
+
+  changeButton.addEventListener('click', () => {
+    const oldValue = oldPassphrase.value;
+    const newValue = newPassphrase.value;
+    const url = serverUrlInput.value.trim().replace(/\/+$/, '');
+    if (!checkServerUrl(url).ok) return show(changeResult, 'Save your server settings first.', 'error');
+    if (!accountId && !globalToggle.checked) {
+      return show(changeResult, 'Open this page from Gemini to change the passphrase of one account.', 'error');
+    }
+    if (!oldValue) return show(changeResult, 'Enter the current passphrase.', 'error');
+    if (newValue.length < MIN_NEW_PASSPHRASE_LENGTH) {
+      return show(changeResult, `The new passphrase needs at least ${MIN_NEW_PASSPHRASE_LENGTH} characters.`, 'error');
+    }
+    if (newValue !== repeatPassphrase.value) return show(changeResult, 'The two new passphrases differ.', 'error');
+    if (newValue === oldValue) return show(changeResult, 'The new passphrase equals the current one.', 'error');
+
+    const permission = requestPermission(url, (message) => show(changeResult, message, 'error'));
+    changeButton.disabled = true;
+    show(changeResult, 'Unlocking…');
+    void permission
+      .then((granted) => (granted ? change(oldValue, newValue) : undefined))
+      .catch((error) => show(changeResult, `Passphrase not changed: ${errorMessage(error)}`, 'error'))
+      .finally(() => {
+        changeButton.disabled = false;
+      });
+  });
 
   saveButton.addEventListener('click', () => {
     const url = serverUrl();
@@ -252,29 +367,77 @@ export async function initSettingsPage(): Promise<void> {
       });
   });
 
+  function updateExportFields(): void {
+    element('gp-export-encrypted-fields').hidden = !encryptedExport.checked;
+    element('gp-export-readable-warning').hidden = encryptedExport.checked;
+  }
+  encryptedExport.addEventListener('change', updateExportFields);
+  readableExport.addEventListener('change', updateExportFields);
+  updateExportFields();
+
   exportButton.addEventListener('click', () => {
+    let passphrase: string | undefined;
+    if (encryptedExport.checked) {
+      passphrase = exportPassphrase.value;
+      if (passphrase.length < MIN_NEW_PASSPHRASE_LENGTH) {
+        return show(ioResult, `The backup passphrase needs at least ${MIN_NEW_PASSPHRASE_LENGTH} characters.`, 'error');
+      }
+      if (passphrase !== exportRepeat.value) return show(ioResult, 'The two backup passphrases differ.', 'error');
+    }
     exportButton.disabled = true;
-    void exportAllData()
-      .then(() => show(ioResult, 'Backup file downloaded.', 'ok'))
+    show(ioResult, passphrase ? 'Encrypting…' : '');
+    void exportAllData(passphrase)
+      .then(() => {
+        exportPassphrase.value = '';
+        exportRepeat.value = '';
+        show(ioResult, 'Backup file downloaded.', 'ok');
+      })
       .catch((error) => show(ioResult, `Export failed: ${errorMessage(error)}`, 'error'))
       .finally(() => {
         exportButton.disabled = false;
       });
   });
 
+  /** The encrypted file that waits for its passphrase. */
+  let lockedBackup: File | null = null;
+
+  function reportImport(result: ImportResult, file: File): void {
+    lockedBackup = result.needsPassphrase ? file : null;
+    element('gp-import-unlock').hidden = !result.needsPassphrase;
+    if (!result.needsPassphrase) importPassphrase.value = '';
+    show(ioResult, result.message, result.success ? 'ok' : 'error');
+  }
+
   importButton.addEventListener('click', () => {
     show(ioResult, '');
-    triggerImport((result) => show(ioResult, result.message, result.success ? 'ok' : 'error'));
+    triggerImport(reportImport);
   });
 
-  const RESOLUTION_LABELS = { keep_local: 'Keep this device', keep_remote: 'Keep other device', merge: 'Merge' };
+  decryptButton.addEventListener('click', () => {
+    const file = lockedBackup;
+    if (!file || !importPassphrase.value) return;
+    decryptButton.disabled = true;
+    show(ioResult, 'Unlocking…');
+    void importData(file, importPassphrase.value)
+      .then((result) => reportImport(result, file))
+      .finally(() => {
+        decryptButton.disabled = false;
+      });
+  });
+
+  const RESOLUTION_LABELS = {
+    keep_local: 'Keep this device',
+    keep_remote: 'Keep other device',
+    merge: 'Merge',
+    restore: 'Restore an earlier version'
+  };
 
   async function refreshUndo(): Promise<void> {
     const copy = await findSafetyCopy(accountId || undefined);
     undoButton.disabled = !copy;
     element('gp-undo-info').textContent = copy
       ? `Last decision: "${RESOLUTION_LABELS[copy.resolution]}" on ${new Date(copy.savedAt).toLocaleString()} (partition ${copy.accountHash.slice(0, 8)}…).`
-      : 'There is no conflict decision to undo.';
+      : 'There is nothing to undo.';
   }
 
   undoButton.addEventListener('click', () => {
@@ -290,6 +453,118 @@ export async function initSettingsPage(): Promise<void> {
     })().catch((error) => {
       show(undoResult, `Could not undo: ${errorMessage(error)}`, 'error');
       undoButton.disabled = false;
+    });
+  });
+
+  const historyLoad = element<HTMLButtonElement>('gp-history-load');
+  const historyList = element<HTMLSelectElement>('gp-history-list');
+  const historyOpen = element<HTMLButtonElement>('gp-history-open');
+  const historyRestore = element<HTMLButtonElement>('gp-history-restore');
+  const historyPassphrase = element<HTMLInputElement>('gp-history-passphrase');
+  const historyResult = element('gp-history-result');
+  /** The decrypted version that waits for the confirmation. */
+  let openedVersion: WorkspacePayload | null = null;
+
+  function closeVersion(): void {
+    openedVersion = null;
+    historyRestore.hidden = true;
+    element('gp-history-summary').textContent = '';
+  }
+
+  /** The saved connection and the passphrase in use; restoring needs both. */
+  async function historyAccess() {
+    const settings = await getSyncSettings();
+    const passphrase = settings.useGlobalPassphrase ? settings.globalPassphrase : settings.accountPassphrases[accountId];
+    if (!settings.apiKey || settings.serverUrl !== serverUrl() || !passphrase) {
+      throw new Error('Save your settings with "Save & sync" first, including the passphrase.');
+    }
+    return { config: { serverUrl: settings.serverUrl, apiKey: settings.apiKey }, passphrase };
+  }
+
+  /** Runs one history step with its button disabled and errors shown. */
+  function historyStep(button: HTMLButtonElement, message: string, step: () => Promise<void>): void {
+    button.disabled = true;
+    show(historyResult, message);
+    void step()
+      .catch((error) => show(historyResult, errorMessage(error), 'error'))
+      .finally(() => {
+        button.disabled = false;
+      });
+  }
+
+  historyLoad.addEventListener('click', () => {
+    if (!accountId) return show(historyResult, 'Open this page from Gemini to restore one of its accounts.', 'error');
+    const check = checkServerUrl(serverUrl());
+    if (!check.ok) return show(historyResult, check.message, 'error');
+    const permission = requestPermission(serverUrl(), (message) => show(historyResult, message, 'error'));
+    historyStep(historyLoad, 'Loading…', async () => {
+      if (!(await permission)) return;
+      const { config } = await historyAccess();
+      const entries = await listVersions(config, accountId);
+      closeVersion();
+      element('gp-history-pick').hidden = entries.length === 0;
+      element('gp-history-unlock').hidden = true;
+      historyList.replaceChildren(
+        ...entries.map((entry) => {
+          const option = document.createElement('option');
+          option.value = String(entry.id);
+          option.textContent = `${new Date(entry.updatedAt).toLocaleString()} (${Math.max(1, Math.round(entry.size / 1024))} KB)`;
+          return option;
+        })
+      );
+      show(historyResult, entries.length === 0 ? 'The server has no earlier versions yet.' : '');
+    });
+  });
+
+  historyList.addEventListener('change', () => {
+    closeVersion();
+    element('gp-history-unlock').hidden = true;
+    historyPassphrase.value = '';
+    show(historyResult, '');
+  });
+
+  historyOpen.addEventListener('click', () => {
+    const id = Number(historyList.value);
+    closeVersion();
+    historyStep(historyOpen, 'Unlocking…', async () => {
+      const { config, passphrase } = await historyAccess();
+      try {
+        openedVersion = await openVersion(config, accountId, id, historyPassphrase.value || passphrase);
+      } catch (error) {
+        if (!(error instanceof WrongPassphraseError)) throw error;
+        element('gp-history-unlock').hidden = false;
+        show(historyResult, 'This version uses another passphrase. Enter the one used at that time.', 'error');
+        return;
+      }
+      const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
+      element('gp-history-summary').textContent = `This version holds ${[
+        count(Object.keys(openedVersion.projects).length, 'project'),
+        count(Object.keys(openedVersion.chats ?? {}).length, 'chat'),
+        count(openedVersion.prompts.length, 'prompt')
+      ].join(', ')}.`;
+      historyRestore.hidden = false;
+      show(historyResult, '');
+    });
+  });
+
+  historyRestore.addEventListener('click', () => {
+    const version = openedVersion;
+    if (!version) return;
+    historyStep(historyRestore, 'Restoring…', async () => {
+      const { config, passphrase } = await historyAccess();
+      const result = await restoreVersion(config, accountId, version, passphrase);
+      closeVersion();
+      historyPassphrase.value = '';
+      await refreshUndo();
+      if (result.uploaded) {
+        show(historyResult, 'Restored. Your other devices receive it the next time they sync.', 'ok');
+      } else {
+        show(
+          historyResult,
+          `Restored in this browser, but not uploaded: ${result.reason} An open Gemini tab uploads it the next time you focus it.`,
+          'error'
+        );
+      }
     });
   });
 

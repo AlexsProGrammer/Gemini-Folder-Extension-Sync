@@ -1,14 +1,10 @@
-import {
-  decryptWorkspace,
-  encryptWorkspace,
-  deriveWorkspaceKey,
-  PayloadTooLargeError
-} from './crypto';
+import { isCurrentFormat, PayloadTooLargeError, SyncKey } from './crypto';
 import {
   debugLog,
   debugWarn,
   getSyncBase,
   getSyncConfig,
+  getSyncKdf,
   getSyncMeta,
   getWorkspace,
   getWorkspaceInLock,
@@ -18,6 +14,7 @@ import {
   removeSyncBase,
   saveSafetyCopyInLock,
   saveSyncBase,
+  syncKdfStore,
   updateSyncMeta,
   withWorkspaceLock
 } from './storage';
@@ -169,8 +166,8 @@ function summarizeResponse(response: {
 }
 
 export class SyncEngine {
-  /** Ephemeral CryptoKey cache, keyed by account hash. Never persisted. */
-  private keys = new Map<string, CryptoKey>();
+  /** Ephemeral passphrase keys, per account hash. Never persisted. */
+  private keys = new Map<string, SyncKey>();
   private statuses = new Map<string, SyncStatus>();
   private statusMessages = new Map<string, string>();
   private pausedAccounts = new Set<string>();
@@ -258,14 +255,13 @@ export class SyncEngine {
   }
 
   /**
-   * Derives the AES-GCM-256 workspace key for the account from a passphrase
-   * and holds it exclusively in transient memory (ephemeral key lifecycle).
-   * The SHA-256 account hash doubles as the PBKDF2 salt.
+   * Holds the account's passphrase key in transient memory only. The AES keys
+   * are derived when data is first read or written.
    */
   async setPassphrase(accountId: string, passphrase: string): Promise<boolean> {
     if (this.stopped) return false;
     try {
-      const key = await deriveWorkspaceKey(passphrase, accountId);
+      const key = await SyncKey.create(passphrase, accountId, syncKdfStore(accountId));
       this.keys.set(accountId, key);
       this.clearCircuitBreaker(accountId);
       return true;
@@ -617,7 +613,8 @@ export class SyncEngine {
           this.reconcileExternalSyncMeta(accountHash, meta);
           return;
         }
-        const { ciphertext, iv } = await encryptWorkspace(snapshot, key);
+        this.showUnlocking(accountHash, key);
+        const { ciphertext, iv } = await key.encrypt(snapshot);
         if (this.enqueueSeq.get(accountHash) !== seq) {
           return;
         }
@@ -672,7 +669,7 @@ export class SyncEngine {
     accountHash: string,
     localState: WorkspacePayload,
     envelope: EncryptedSyncEnvelope,
-    key: CryptoKey,
+    key: SyncKey,
     response: Awaited<ReturnType<typeof requestRemotePush>>
   ): Promise<void> {
     if (response.success) {
@@ -700,11 +697,9 @@ export class SyncEngine {
       debugWarn('runPush: conflict detected; server state is newer');
       this.pushRetryAttempts.delete(accountHash);
       try {
-        const remoteState = await decryptWorkspace(
-          response.serverState.ciphertext,
-          response.serverState.iv,
-          key
-        );
+        const { ciphertext, iv } = response.serverState;
+        this.showUnlocking(accountHash, key, ciphertext);
+        const remoteState = await key.decrypt(ciphertext, iv);
         if (
           remoteState.version === localState.version &&
           remoteState.updatedAt === localState.updatedAt &&
@@ -788,7 +783,8 @@ export class SyncEngine {
         }
         return;
       }
-      const { ciphertext, iv } = await encryptWorkspace(localState, key);
+      this.showUnlocking(accountHash, key);
+      const { ciphertext, iv } = await key.encrypt(localState);
       const envelope: EncryptedSyncEnvelope = {
         version: localState.version,
         baseVersion: meta.lastSyncedVersion,
@@ -894,7 +890,10 @@ export class SyncEngine {
         getSyncMeta(accountHash),
         hasWorkspace(accountHash)
       ]);
-      const ifNoneMatch = localExists && preMeta.etag ? preMeta.etag : undefined;
+      // Without stored key settings the server may still hold the old format,
+      // which only a full download can tell.
+      const ifNoneMatch =
+        localExists && preMeta.etag && (await getSyncKdf(accountHash)) ? preMeta.etag : undefined;
       const response = await requestRemotePull(config, accountHash, ifNoneMatch);
       debugLog('runPull: response received:', summarizeResponse(response));
 
@@ -962,7 +961,8 @@ export class SyncEngine {
 
       let remoteState: WorkspacePayload;
       try {
-        remoteState = await decryptWorkspace(response.data.ciphertext, response.data.iv, key);
+        this.showUnlocking(accountHash, key, response.data.ciphertext);
+        remoteState = await key.decrypt(response.data.ciphertext, response.data.iv);
       } catch (error) {
         if (errorName(error) === 'OperationError') {
           this.handleErrorOutcome(accountHash, 'decryption_failed');
@@ -973,7 +973,8 @@ export class SyncEngine {
 
       this.pausedAccounts.delete(accountHash);
 
-      const outcome = await withWorkspaceLock(accountHash, async () => {
+      const { ciphertext } = response.data;
+      const reconcile = async () => {
         const [localState, meta] = await Promise.all([
           getWorkspaceInLock(accountHash),
           getSyncMeta(accountHash)
@@ -1057,6 +1058,23 @@ export class SyncEngine {
           });
         }
         return { kind: 'in_sync' as const };
+      };
+
+      const outcome = await withWorkspaceLock(accountHash, async () => {
+        const result = await reconcile();
+        const upToDate = result.kind === 'in_sync' || result.kind === 'adopted';
+        if (!upToDate || isCurrentFormat(ciphertext)) return result;
+        // Old format on the server: a new version uploads it in the current one,
+        // also when nothing was edited.
+        const local = await getWorkspaceInLock(accountHash);
+        const next: WorkspacePayload = { ...local, version: local.version + 1, updatedAt: Date.now() };
+        await putWorkspace(accountHash, next);
+        await updateSyncMeta(accountHash, {
+          op: 'reset',
+          lastSyncedVersion: remoteState.version,
+          localVersion: next.version
+        });
+        return { kind: 'convert' as const };
       });
 
       if (outcome.kind === 'conflict') {
@@ -1064,13 +1082,19 @@ export class SyncEngine {
         await this.handleConflict(accountHash, outcome.localState, remoteState);
         return;
       }
-      if (outcome.kind !== 'push_local') {
+      if (outcome.kind === 'in_sync' || outcome.kind === 'adopted') {
         this.confirmedVersions.set(accountHash, remoteState.version);
         await saveSyncBase(accountHash, remoteState);
       }
       if (outcome.kind === 'adopted') {
         emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
         this.setStatus(accountHash, 'synced');
+        return;
+      }
+      if (outcome.kind === 'convert') {
+        await saveSyncBase(accountHash, remoteState);
+        emit(WORKSPACE_UPDATED_EVENT, { accountId: accountHash });
+        this.schedulePush(accountHash);
         return;
       }
       if (outcome.kind === 'push_local') {
@@ -1226,6 +1250,11 @@ export class SyncEngine {
     this.unresolvedConflicts.set(accountHash, conflict);
     this.setStatus(accountHash, 'conflict');
     emit(SYNC_CONFLICT_EVENT, { accountId: accountHash });
+  }
+
+  /** Deriving a key takes a moment, especially on phones. */
+  private showUnlocking(accountHash: string, key: SyncKey, ciphertext?: string): void {
+    if (!key.isReady(ciphertext)) this.setStatus(accountHash, 'syncing', 'Unlocking…');
   }
 
   private setStatus(accountId: string, status: SyncStatus, message?: string, relay = true): void {

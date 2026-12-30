@@ -94,6 +94,23 @@ export const RemoteSyncBlobSchema = EncryptedSyncEnvelopeSchema.extend({
   accountId: z.string().min(1)
 });
 
+const HistoryNumber = z.number().int().min(1);
+
+export const SyncHistoryListSchema = z.array(
+  z.object({
+    id: HistoryNumber,
+    version: HistoryNumber,
+    updatedAt: HistoryNumber,
+    replacedAt: HistoryNumber,
+    size: z.number().int().min(0)
+  })
+);
+
+export const SyncHistoryBlobSchema = RemoteSyncBlobSchema.extend({
+  id: HistoryNumber,
+  replacedAt: HistoryNumber
+});
+
 /** Server confirmation body for a successful push. */
 export const SyncConfirmationSchema = z.object({
   status: z.literal('success'),

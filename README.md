@@ -8,7 +8,7 @@ A heavily upgraded fork of [linyushuo0818/gemini-folder-extension](https://githu
 
 ### 1. Browser extension
 
-Build both targets once (`extension/dist/chrome` and `extension/dist/firefox`):
+Build both targets once (`extension/dist/chrome` and `extension/dist/firefox`). The build needs Node.js 22.12 or newer:
 
 ```bash
 cd extension
@@ -36,7 +36,6 @@ npm run build:all
      Compress-Archive -Path extension\dist\firefox\* -DestinationPath extension\dist\firefox.zip -Force
      Rename-Item extension\dist\firefox.zip firefox.xpi
      ```
-     *(On Windows, `npm run package:firefox` also produces a clean upload ZIP without source maps under `extension/release/`.)*
 2. Enable unsigned extensions (**Firefox Developer Edition, Nightly, ESR, or Zen Browser** — standard release Firefox ignores this setting):
    - Open `about:config` and accept the risk warning.
    - Search for `xpinstall.signatures.required` and toggle it to **`false`**.
@@ -44,6 +43,8 @@ npm run build:all
 
 **Option C — Temporary load (works on standard Firefox, no flags):**
 - Open `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on…* → select `extension/dist/firefox/manifest.json`. The extension stays loaded until the browser restarts.
+
+`npm run package:firefox` and `npm run package:store` (Chrome) create clean upload ZIPs without source maps under `extension/release/`.
 
 #### Chrome / Chromium (Chrome, Brave, Edge)
 
@@ -61,7 +62,7 @@ Full step-by-step setup — Docker, Nginx, API keys and the `.env` file — live
 
 ## What's New vs. Upstream
 
-- **Zero-knowledge sync** — your entire workspace is AES-GCM-256 encrypted in the browser (PBKDF2, 310k iterations) before it ever touches your self-hosted NestJS backend. The server only ever sees opaque ciphertext.
+- **Zero-knowledge sync** — your entire workspace is AES-GCM-256 encrypted in the browser (PBKDF2, 600k iterations) before it ever touches your self-hosted NestJS backend. The server only ever sees opaque ciphertext.
 - **Multi-account isolation** — every Google account (`/u/0/`, `/u/1/`, …) gets its own SHA-256-hashed, fully partitioned workspace. Your email is stored locally and never leaves the browser.
 - **Hierarchical projects** — nested subfolders (up to 3 levels, capped indentation), collapse state that persists per account, drag-and-drop chats into any folder, and **Move to…** reparenting.
 - **Project Workspace drawer** — per-project **System Prompts** and freeform **Notes**, debounced autosave, encrypted sync. Injection is configurable: **auto** (prepended into the composer of every new chat in the project) and/or a manual **"Add instructions" button** next to the prompt-library button in the chat window.
@@ -118,7 +119,8 @@ On touch devices the extension automatically switches to a mobile-tuned UI (dete
 1. Open Gemini, click the settings badge (pill) in the projects panel header, then **Open sync settings**. This opens the extension's own page, which the Gemini website cannot read.
 2. Enter your server URL (e.g. `https://sync.example.com`; plain `http://` works for local network addresses only) and **your personal API key** (`API_KEY_<NAME>` from `backend/.env`).
 3. Click **Test Connection** to verify reachability and authentication.
-4. Set a passphrase (global, or per-account) — this is your encryption key and is **never** sent anywhere. Losing it means losing access to synced data.
+4. Set a passphrase (global, or per-account) — this is your encryption key and is **never** sent anywhere. A new one needs at least 12 characters, and **Generate passphrase** creates a strong one. Losing it means losing access to synced data. **Change passphrase** on the same page encrypts the server data again. Update all devices to extension 2.2.8 or newer before using 2.2.9.
+5. **Restore an earlier version** on the same page brings back what your server held before, for example after a wrong deletion (backend 0.3.0 or newer). Versions from before a passphrase change need the old passphrase.
 5. Hit save; open Gemini tabs sync without a reload. A refresh badge ("Sync now") next to the status pill triggers an immediate push/pull on demand.
 
 ### Multi API Keys
@@ -160,7 +162,8 @@ Details and the full key registry behavior: [`backend/README.md`](backend/README
 
 ### System Prompt Injection
 - Two independent modes, both toggleable in Settings → Features: **Auto** (new blank conversations in a project automatically receive the project's system prompt in the composer) and **Button** (a manual "Add instructions" button next to the prompt-library button in the chat window).
-- In-composer pill shows "Instructions Applied" with a one-click Remove.
+- In-composer pill shows "Instructions Applied" with a one-click Remove. Deleting the text by hand also keeps it out of that chat.
+- **Shift + right-click** on a sidebar chat opens the browser's menu instead of Gemini's.
 - Ongoing multi-turn conversations are never injected (idempotent).
 
 ## Privacy & GDPR
@@ -173,12 +176,13 @@ Details and the full key registry behavior: [`backend/README.md`](backend/README
 ## Development
 
 ```bash
-# Typecheck + tests
-cd extension && npx tsc --noEmit
-cd backend   && npx tsc --noEmit && npx vitest run
+# Typecheck, tests and an audit of the runtime packages
+(cd extension && npm run check)
+(cd backend   && npm run check)
 
-# Build both browser targets
-cd extension && npm run build:all
+# Build both browser targets; `npm run dev` rebuilds them on every change
+(cd extension && npm run build:all)
+(cd backend   && npm run build)
 ```
 
 ### Updating the Upstream Subtree

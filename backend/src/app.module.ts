@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { KeyThrottlerGuard } from './common/key-throttler.guard';
 import { DatabaseModule } from './database/database.module';
 import { HealthController } from './health.controller';
 import { SyncModule } from './sync/sync.module';
@@ -13,6 +14,6 @@ import { SyncModule } from './sync/sync.module';
     SyncModule
   ],
   controllers: [HealthController],
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }]
+  providers: [{ provide: APP_GUARD, useClass: KeyThrottlerGuard }]
 })
 export class AppModule {}

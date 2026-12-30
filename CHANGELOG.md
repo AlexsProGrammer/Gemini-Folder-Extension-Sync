@@ -1,5 +1,64 @@
 # Changelog
 
+## 2.3.3 (Extension) / 0.3.2 (Backend) — Tooling and Docs
+
+- **No change in how the extension or the server behaves.**
+- **Updated build tools:** Vite 8 and Vitest 5. The extension has no known vulnerable packages left, the backend 4 moderate ones in a development tool (see `backend/README.md`).
+- **To build:** Node.js 22.12 or newer. Run `npm ci` again in both folders.
+- **Firefox package without PowerShell:** `npm run package:firefox` works on Linux, macOS and Windows. The two `.ps1` scripts are gone.
+- **`npm run dev`** now rebuilds the complete extension for both browsers.
+- **`npm run check`** in both folders runs the type check, the tests and an audit of the shipped packages.
+- **Docs:** Removed the conflict countdown that no longer exists and corrected the `TRUST_PROXY` default.
+
+## 2.3.2 (Extension) / 0.3.1 (Backend) — Gemini Integration
+
+- **Deleted instructions stay deleted:** If you remove the project instructions from the message by hand, they are not added again in that chat. After sending a message they are added as before.
+- **One attempt only:** If Gemini's editor does not keep the instructions, the extension stops and offers the **Add instructions** button, even if it is switched off.
+- **Remove keeps your formatting:** Only the instruction block is deleted; your text and line breaks stay.
+- **Unpinning is noticed:** A chat you unpin in Gemini is unpinned in the extension too.
+- **Browser menu:** **Shift + right-click** on a sidebar chat opens the browser's own menu.
+- **German interface:** German labels are recognized, and the prompt button is found by the page structure first. It also searches less often while there is no place for it.
+- **Backend:** Version number only, no changes.
+
+## 2.3.1 (Extension) / 0.3.0 (Backend) — History, Backups and Safer Operation
+
+- **Restore an earlier version:** The sync settings page lists the versions your server kept, shows how many projects, chats and prompts one holds, and restores it on all your devices. **Undo** brings back what this browser held before. Needs backend 0.3.0.
+- **The server keeps history:** The last 10 versions, the newest of each hour for 24 hours and of each day for 30 days, at most 100 MB per account (`HISTORY_MAX_MB`), always at least 3.
+- **Changing your passphrase does not change the history.** Earlier versions stay encrypted with the old passphrase (you are asked for it when you open one) until newer pushes replace them.
+- **Daily backup** of the database to `data/backups`, the newest 7 are kept. Copy them to another machine as well.
+- **Cheaper checks:** "Nothing changed" (`304`) no longer loads the stored data.
+- **Safer container:** Health check, read-only file system, no Linux capabilities, memory and log limits, clean stop, a pinned base image and no compiler in the final image. `/health` now reads the database.
+- **The server does not start without its migrations** instead of creating the table itself.
+- **To update:** `docker compose up --build -d`, and **copy the new nginx config to your server** (keep your domain names). Without it the history is answered with `404`.
+
+## 2.3.0 (Extension) / 0.2.9 (Backend) — Backend Security
+
+- **Before updating the backend: every device needs extension 2.2.0 or newer.** Older versions can only get conflicts.
+- **Placeholder API keys are refused:** The server does not start if a key contains `replace_with`, `changeme` or `example`. All keys in `.env.example` are now commented out. Keys shorter than 32 characters log a warning.
+- **Login is checked before the upload is read.** More than 20 failed logins per IP in 10 minutes are blocked for a while. Failed logins and successful pushes are logged.
+- **Stricter versions:** A push without `baseVersion` can no longer overwrite data, and implausible version numbers or dates are rejected. `npm run account:reset-version -- <accountId>` unblocks an account.
+- **Rate limits:** Counted per API key, so devices behind one connection do not block each other. The nginx sample allows 120 requests per minute.
+- **`TRUST_PROXY`:** A number (hop count) is no longer supported and falls back to the default.
+- **Updated packages** with known high-severity problems (Fastify).
+- **nginx sample:** HSTS no longer includes subdomains, and security headers are sent once. **Copy the new config to your server** (keep your domain names).
+- **Extension:** Version number only, no changes.
+
+## 2.2.9 (Extension) / 0.2.8 (Backend) — Stronger Encryption
+
+- **Before updating: every device needs 2.2.8 or newer.** Older versions cannot read the new format and report a wrong passphrase.
+- **Stronger key for server data:** PBKDF2 with 600,000 rounds (was 310,000) and a random salt per account. Your data is converted automatically the first time a device syncs; you enter nothing new.
+- **Change passphrase** on the sync settings page. The server data is encrypted again; other devices then ask for the new passphrase. If an upload fails, the old one stays.
+- **Backend:** Version number only, no changes.
+
+## 2.2.8 (Extension) / 0.2.7 (Backend) — Encrypted Backups and New Encryption Format (Read Only)
+
+- **Install this version on every device before the next one.** It can read the stronger encryption format that the next version writes. Older versions would report a wrong passphrase.
+- **Encrypted backups:** Export offers **Encrypted** (recommended, with its own passphrase for the file) and **Readable**. Import recognizes both, and older backups.
+- **New passphrases need 12 characters.** Shorter ones already in use keep working.
+- **Generate passphrase** button on the sync settings page. A lost passphrase cannot be recovered.
+- **"Unlocking…"** is shown while a key is derived.
+- **Backend:** Version number only, no changes.
+
 ## 2.2.7 (Extension) / 0.2.6 (Backend) — Data Safety and Merging
 
 - **Fewer conflict dialogs:** Changes to different items on two devices are merged automatically. The dialog appears when both changed the same project, chat or prompt, and then lists only those. The first sync of a device still asks about the whole workspace.

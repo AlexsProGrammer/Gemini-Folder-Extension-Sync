@@ -1,15 +1,18 @@
-import { IsInt, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
+const MAX_VERSION = 1_000_000_000;
 
 export class PushSyncDto {
   @IsInt()
   @Min(1)
+  @Max(MAX_VERSION)
   version: number;
 
   @IsOptional()
   @IsInt()
   @Min(0)
+  @Max(MAX_VERSION)
   baseVersion?: number;
 
   @IsString()

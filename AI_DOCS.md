@@ -1,6 +1,6 @@
 # AI_DOCS.md — Machine contract
 
-Version: 2.2.7 (Extension) / 0.2.6 (Backend)
+Version: 2.3.3 (Extension) / 0.3.2 (Backend)
 
 ## Local storage keys (webext.storage.local & storage.session)
 
@@ -10,10 +10,11 @@ Version: 2.2.7 (Extension) / 0.2.6 (Backend)
 | `workspace_${accountHash}` | `WorkspacePayload` (schema v4) | shared (`src/shared/storage.ts`) | Account-partitioned encrypted sync blob. Projects, prompts, assigned/pinned chats, tagMeta. Mutations serialized via `withWorkspaceLock()`. |
 | `sync_meta_${accountHash}` | `{ lastSyncedVersion, dirty, etag?, localVersion? }` | written by `src/background.ts` (transitions in `src/shared/syncMeta.ts`) | Per-account sync metadata for `baseVersion` concurrency, offline conflict detection, and conditional `GET` (`If-None-Match`). |
 | `sync_base_${accountHash}` | `{ projects, chats, prompts: { [id]: updatedAt }, tags: { [tag]: color } }` | shared (`src/shared/storage.ts`), written by the sync engine | Last state the server confirmed. Removed on a `404` pull and when the server URL changes. |
-| `workspace_safety_${accountHash}` | `{ savedAt, resolution, envelope }[]` (max 3, newest first) | shared (`src/shared/storage.ts`) | Vault-sealed workspace from before each conflict decision. Not part of backups. |
+| `workspace_safety_${accountHash}` | `{ savedAt, resolution, envelope }[]` (max 3, newest first; `resolution` may be `restore`) | shared (`src/shared/storage.ts`) | Vault-sealed workspace from before each conflict decision or restore. Not part of backups. |
 | `gp_wiped_at` | `number` | settings page | Set by "Delete all local data"; the only key that survives it. |
 | `gp_ui_prefs_${accountHash}` | `{ projectsCollapsed, foldersCollapsed }` | shared (`src/shared/storage.ts`) | Device-local sidebar UI preferences (kept off the remote sync push path). |
 | `collapsed_folders_${accountHash}` | `string[]` | content (`src/content/index.ts`) | Per-account collapsed folder ids for the sidebar tree. |
+| `sync_kdf_${accountHash}` | `{ salt, rounds }` (salt Base64, not secret) | shared (`src/shared/storage.ts`), written by `SyncKey` | Settings the account's server data is written with; replaced by those of downloaded data. While missing, pulls send no `If-None-Match`. |
 | `gemini_sync_settings` | `SyncSettings` | shared (`src/shared/storage.ts`) | Server URL, API key, opt-in disk passphrase flag (`rememberPassphraseOnDisk`). Legacy `gemini_sync_config` is deleted upon migration. |
 | `gemini_sync_session_passphrases` | `{ globalPassphrase, accountPassphrases }` | shared (`src/shared/storage.ts`) | Stored in `storage.session` by default (cleared on browser exit) unless `rememberPassphraseOnDisk` is enabled. |
 | `gemini_account_identity_registry` | `{ byHash: { [hash]: email }, byIndex: { [urlIndex]: email } }` | shared (`src/shared/account.ts`) | Plain-text emails. `byHash` is needed to open the local vault; `byIndex` remembers the account of `/u/<n>`. |
@@ -86,7 +87,28 @@ Version: 2.2.7 (Extension) / 0.2.6 (Backend)
 - **Host permission grant flow:** `grant-permission.html` (`src/grantPermission.ts`) is the fallback that requests optional host permissions synchronously on button click to preserve user-gesture activation in Chrome & Firefox MV3.
 - **Instruction block sentinel:** `formatProjectInstructionPrefix()` uses `[/Project Instructions]` (`PROJECT_INSTRUCTIONS_END_MARKER`) as the closing delimiter (with legacy `\n]` fallback).
 - **Lifecycle & manifest hygiene:** `createProjectsPanel()` and `createWorkspaceDrawer()` expose `destroy()` backed by `AbortController`. Unused `"tabs"` permission, redundant `web_accessible_resources`, dead `chatgpt/` modules, `messageTimestamps.ts`, and `gemini-response-fold-lite.js` were removed; `sidebarInspector.ts` is gated behind `debugLogging`.
-- **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'127.0.0.1'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+- **Backend endpoints & config:** Added unauthenticated loopback `GET /health` (`{ status: 'ok' }`), `TRUST_PROXY` (default `'loopback,uniquelocal'`), `CORS_ORIGINS` (default `false`), `PRAGMA synchronous = NORMAL`, and fail-closed Drizzle migrations.
+
+## Backend security (2.3.0 / 0.2.9)
+
+- **Shared setup:** `createAdapter()` and `configureApp(app)` in `src/configure-app.ts` are used by `main.ts` and the tests.
+- **Login check:** `onRequest` hook (`src/common/auth.hook.ts`) on `/api/v1/sync/`, before the body is read; `OPTIONS` is skipped. `401` unknown/missing key, `403` account not bound to the key, `429` + `Retry-After` after 20 failures per IP in 10 minutes. `ApiKeyGuard` remains as a second check.
+- **Rate limit:** 120/min per route, counted per key name (`KeyThrottlerGuard`), per IP without a key. nginx sample: `120r/m`, `burst=30`.
+- **Push rules (replace the 2.2.0 rule below):** once data exists, a missing or mismatched `baseVersion` or `version <= stored` is `409`, except an identical repeat. `version` > stored + 1,000,000, `version`/`baseVersion` > 1,000,000,000, or `updatedAt` > now + 1 day is `400`.
+- **Keys:** secrets are trimmed; values containing `replace_with`, `changeme` or `example` stop the start; below 32 characters logs a warning.
+- **`TRUST_PROXY`:** default `loopback,uniquelocal`. Hop counts are no longer supported (fall back to the default, with a warning); `true` logs a warning.
+- **Headers:** the backend sends no HSTS; the nginx sample hides the backend's security headers and sends its own.
+- **Repair:** `npm run account:reset-version -- <accountId>` saves the row to `reset-*.json` beside the database and deletes it; devices reseed after the `404`.
+
+## Encryption formats and backups (2.2.8 / 0.2.7)
+
+- **Old format** (read only since 2.2.9): `ciphertext` = Base64 AES-GCM-256 output. Key: PBKDF2-SHA256, 310,000 rounds, salt = UTF-8 bytes of the account hash.
+- **`GPS2` format** (read since 2.2.8; written for server data since 2.2.9, and for backup files): Base64 of `"GPS2"` (4 bytes) | rounds (uint32 big endian) | salt (16 bytes) | AES-GCM data. `iv` stays a separate field. Writers use 600,000 rounds; readers reject values outside 100,000–5,000,000 and try the old format when `GPS2` data cannot be opened.
+- **Keys:** `SyncKey` (`src/shared/crypto.ts`) holds a non-extractable PBKDF2 key and caches one AES key per salt + rounds. The local vault is unchanged.
+- **Passphrases:** new ones need 12 characters; one already stored, or one that opens the server data, is accepted as it is.
+- **Conversion (2.2.9):** a pull that finds old-format data with nothing left to reconcile raises the workspace `version` by one, marks it dirty and pushes it.
+- **Change passphrase** (`src/shared/passphraseChange.ts`): pull, verify, push `version + 1` with a new salt for each account. A failed upload restores the earlier ones with the old passphrase (`version + 2`). `SYNC_PUSH` accepts `keepMeta: true`: the background then skips `sync_meta` and the push history.
+- **Encrypted backup file:** `{ version: 4, format: "gp-backup-encrypted", iv, ciphertext }`, `ciphertext` in `GPS2` format over the gzip envelope of the version 3 backup JSON. Readable backups stay `version: 3`.
 
 ## Data safety and merging (2.2.7 / 0.2.6)
 
@@ -116,3 +138,29 @@ Version: 2.2.7 (Extension) / 0.2.6 (Backend)
 - **Messages:** `SYNC_OPEN_SETTINGS_PAGE { accountId? }` → `{ opened, error? }`; `SYNC_STATUS_RELAY { detail }` → other Gemini tabs receive `SYNC_STATUS_CHANGED { detail }`; `SYNC_DATA_WIPED` → Gemini tabs receive it and reload. Replaces `BroadcastChannel('gp-sync-coord')`.
 - **Sender check:** own extension ID and `sender.url` required (Gemini or own page). `SYNC_SESSION_CLEAR`, `SYNC_CHECK_PERMISSION`, `SYNC_OPEN_PERMISSION_PAGE`, `SYNC_DATA_WIPED`: own pages only.
 - **`http://` rule:** `checkServerUrl()` (`src/shared/serverOrigin.ts`) allows it for `localhost`, `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `*.local`, `::1`, `fc00::/7`, `fe80::/10`. Otherwise pull, push and enqueue return error kind `insecure_url`, which pauses the account.
+
+## Tooling (2.3.3 / 0.3.2)
+
+- No storage keys, messages, routes or data formats changed.
+- **Node:** the extension tools need `^22.12.0 || >=24.0.0`.
+- **Build:** `scripts/build.mjs [--target=chrome|firefox] [--watch]` (Vite 8, one IIFE per entry, `import.meta` defined as `{}`); there is no `vite.config.ts`. `public/` changes are not watched on their own.
+- **Package:** `scripts/package.mjs --target=chrome|firefox` → `release/{store|firefox}-upload-<version>-<stamp>/gemini-projects-<version>-{webstore|firefox}-<stamp>.zip`. Contains manifest-referenced files and the permission and settings pages only.
+- **Check:** `npm run check` in both parts.
+
+## Gemini integration (2.3.2 / 0.3.1)
+
+- No storage keys, messages, routes or data formats changed.
+- `prompts/instructionGuard.ts`: after an insertion, a blank composer means **sent** if the conversation id changed or the user-message count (`countUserTurns`) rose within `SEND_SETTLE_MS` (2 s), else **deleted** (dismissed for that chat). The text is verified once after `VERIFY_DELAY_MS` (300 ms).
+- `dom/unpinDetector.ts`: a chat seen with a pin icon in this page session and then without it in 2 scans in a row is saved with `isPinned: false` (`setWorkspaceChatPinned`). Chats never seen with the icon are not touched.
+- Prompt button: structural selectors first (`simplified-input-menu button`, `.toolbox-drawer-button`, `.leading-actions-wrapper button`), labels only choose between matches or serve as fallback. Failed searches back off up to 5 s.
+
+## History, backups and operations (2.3.1 / 0.3.0)
+
+- **Table** `sync_blob_history`: `id` (autoincrement), `account_id`, `version`, `updated_at`, `replaced_at`, `iv`, `ciphertext`; index `(account_id, replaced_at)`. `upsertBlob()` copies the replaced row there in the same transaction, then prunes that account (`src/sync/history-retention.ts`, ages by `replaced_at`).
+- **Routes** (same login, account check and rate limit as sync): `GET /api/v1/sync/:accountId/history` → `[{ id, version, updatedAt, replacedAt, size }]`, newest first; `GET …/history/:id` → `{ id, accountId, version, updatedAt, replacedAt, iv, ciphertext }`, `400` non-numeric ID, `404` unknown.
+- **`304`:** `getBlobMeta()` reads `version` and `updated_at`; the ciphertext is loaded only if the ETag differs.
+- **Backups** (`src/database/backup.service.ts`): `BACKUP_DIR` (default `<dir of DB_PATH>/backups`), `BACKUP_INTERVAL_HOURS` (24), `BACKUP_KEEP` (7); names `sync-<ISO time with - for : and .>.db`, written as `.db.tmp` and renamed. `HISTORY_MAX_MB` (100).
+- **Operations:** `app.enableShutdownHooks()`; `/health` queries `sync_blobs` (`503` on failure). Start fails without `drizzle/meta/_journal.json` (resolved relative to the code, not the working directory). `0000` uses `CREATE TABLE IF NOT EXISTS`.
+- **Message** `SYNC_HISTORY { accountId, serverUrl, apiKey, id? }` (own pages only) → `SyncApiResponse` with the list, or with `id` one version.
+- **Restore** (`src/shared/restore.ts`): the current passphrase must open the server's current blob; an old version is opened with a `SyncKey` without a store. `restoreEarlierVersion(accountHash, earlier, server)` (`storage.ts`) saves a safety copy, applies the version as a new edit (changed items get `updatedAt` = now, removed ones deletion records), sets `version` above local and server, and the settings page pushes it with `baseVersion` = server version.
+

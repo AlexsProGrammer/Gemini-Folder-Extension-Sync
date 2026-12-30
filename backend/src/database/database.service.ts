@@ -8,22 +8,21 @@ import * as schema from './schema';
 
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
 
-const BOOTSTRAP_TABLE_SQL = `
-CREATE TABLE IF NOT EXISTS sync_blobs (
-  account_id TEXT PRIMARY KEY,
-  version INTEGER NOT NULL,
-  ciphertext TEXT NOT NULL,
-  iv TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-`;
-
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private sqlite: Database.Database | null = null;
   private drizzleDb: AppDatabase | null = null;
+  /** Beside `dist` (and `src`), so it does not depend on the working directory. */
+  migrationsFolder = resolve(__dirname, '../../drizzle');
 
   async onModuleInit(): Promise<void> {
+    if (!existsSync(resolve(this.migrationsFolder, 'meta', '_journal.json'))) {
+      throw new Error(
+        `Database migrations are missing: "${this.migrationsFolder}" does not contain them. ` +
+          'Deploy the "drizzle" folder of the backend next to "dist".'
+      );
+    }
+
     const dbPath = process.env.DB_PATH || './data/sync.db';
     mkdirSync(dirname(dbPath), { recursive: true });
 
@@ -56,12 +55,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     this.sqlite.pragma('busy_timeout = 5000');
     this.drizzleDb = drizzle(this.sqlite, { schema });
 
-    const migrationsFolder = resolve(process.cwd(), 'drizzle');
-    if (existsSync(migrationsFolder)) {
-      migrate(this.drizzleDb, { migrationsFolder });
-    } else {
-      this.sqlite.exec(BOOTSTRAP_TABLE_SQL);
-    }
+    migrate(this.drizzleDb, { migrationsFolder: this.migrationsFolder });
   }
 
   get database(): AppDatabase {
@@ -76,6 +70,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       throw new Error('Database is not initialized yet.');
     }
     return this.sqlite.transaction(fn).immediate();
+  }
+
+  /** Throws when the database cannot be read. */
+  ping(): void {
+    if (!this.sqlite) {
+      throw new Error('Database is not initialized yet.');
+    }
+    this.sqlite.prepare('SELECT 1 FROM sync_blobs LIMIT 1').get();
+  }
+
+  /** Copies the database while the server keeps running. */
+  async backupTo(file: string): Promise<void> {
+    if (!this.sqlite) {
+      throw new Error('Database is not initialized yet.');
+    }
+    await this.sqlite.backup(file);
   }
 
   async onModuleDestroy(): Promise<void> {

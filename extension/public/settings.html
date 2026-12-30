@@ -55,11 +55,14 @@
       }
       section.danger { border-color: var(--danger); }
       p { margin: 0; }
+      .group { display: flex; flex-direction: column; gap: 12px; }
+      [hidden] { display: none !important; }
       .hint { color: var(--muted); font-size: 12.5px; }
       label.field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
       label.check { display: flex; align-items: center; gap: 8px; }
       .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
       .row > input { flex: 1; min-width: 0; }
+      select,
       input:not([type="checkbox"]) {
         width: 100%;
         height: 42px;
@@ -123,6 +126,11 @@
           <input id="gp-passphrase" type="password" placeholder="Enter passphrase" spellcheck="false" autocomplete="off" />
           <button id="gp-toggle-passphrase" type="button">Show</button>
         </div>
+        <div class="row"><button id="gp-generate" type="button">Generate passphrase</button></div>
+        <p class="hint">
+          A new passphrase needs at least 12 characters. A lost passphrase cannot be recovered, and the
+          data on your server cannot be read without it.
+        </p>
         <label class="check">
           <input id="gp-remember-passphrase" type="checkbox" />
           Remember passphrase on disk across browser restarts
@@ -136,10 +144,59 @@
       </section>
 
       <section>
+        <h2>Change passphrase</h2>
+        <p class="hint">
+          Encrypts the data on your server again. Your other devices then report a wrong passphrase and
+          ask for the new one. With one passphrase for all accounts, every account used in this browser is
+          converted.
+        </p>
+        <label class="field">Current passphrase
+          <input id="gp-old-passphrase" type="password" autocomplete="off" />
+        </label>
+        <label class="field">New passphrase
+          <input id="gp-new-passphrase" type="password" autocomplete="new-password" />
+        </label>
+        <label class="field">Repeat the new passphrase
+          <input id="gp-repeat-passphrase" type="password" autocomplete="new-password" />
+        </label>
+        <div class="row">
+          <button id="gp-generate-new" type="button">Generate passphrase</button>
+          <button id="gp-change" type="button">Change passphrase</button>
+        </div>
+        <p id="gp-change-result" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
         <h2>Backup and restore</h2>
+        <label class="check">
+          <input id="gp-export-encrypted" type="radio" name="gp-export-mode" checked />
+          Encrypted (recommended)
+        </label>
+        <label class="check">
+          <input id="gp-export-readable" type="radio" name="gp-export-mode" />
+          Readable
+        </label>
+        <div id="gp-export-encrypted-fields" class="group">
+          <label class="field">Passphrase for this backup file
+            <input id="gp-export-passphrase" type="password" autocomplete="new-password" />
+          </label>
+          <label class="field">Repeat the passphrase
+            <input id="gp-export-repeat" type="password" autocomplete="new-password" />
+          </label>
+        </div>
+        <p id="gp-export-readable-warning" class="error" hidden>
+          A readable backup contains all your notes, prompts and chat titles as plain text. Anyone who
+          gets the file can read them.
+        </p>
         <div class="row">
           <button id="gp-export" type="button">Export data</button>
           <button id="gp-import" type="button">Import data</button>
+        </div>
+        <div id="gp-import-unlock" class="group" hidden>
+          <label class="field">Passphrase of the backup file
+            <input id="gp-import-passphrase" type="password" autocomplete="off" />
+          </label>
+          <div class="row"><button id="gp-import-decrypt" type="button">Decrypt and import</button></div>
         </div>
         <p class="hint">
           The backup contains every Google account's projects, folders, chat assignments and the prompt
@@ -150,12 +207,38 @@
       </section>
 
       <section>
-        <h2>Sync conflicts</h2>
-        <p id="gp-undo-info" class="hint"></p>
-        <div class="row"><button id="gp-undo" type="button" disabled>Undo last conflict decision</button></div>
+        <h2>Restore an earlier version</h2>
         <p class="hint">
-          Brings back this browser's workspace as it was right before you resolved a conflict. The last
-          three states are kept.
+          Your server keeps earlier versions of each account. Restoring one replaces the projects, chats and
+          prompts on all your devices. What this browser holds now is kept and can be brought back under
+          "Undo".
+        </p>
+        <div class="row"><button id="gp-history-load" type="button">Show versions</button></div>
+        <div id="gp-history-pick" class="group" hidden>
+          <label class="field">Saved on
+            <select id="gp-history-list"></select>
+          </label>
+          <div id="gp-history-unlock" class="group" hidden>
+            <label class="field">Passphrase used at that time
+              <input id="gp-history-passphrase" type="password" autocomplete="off" />
+            </label>
+          </div>
+          <div class="row"><button id="gp-history-open" type="button">Open version</button></div>
+          <p id="gp-history-summary"></p>
+          <div class="row">
+            <button id="gp-history-restore" type="button" hidden>Restore this version</button>
+          </div>
+        </div>
+        <p id="gp-history-result" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <h2>Undo</h2>
+        <p id="gp-undo-info" class="hint"></p>
+        <div class="row"><button id="gp-undo" type="button" disabled>Undo last decision</button></div>
+        <p class="hint">
+          Brings back this browser's workspace as it was right before you resolved a sync conflict or
+          restored an earlier version. The last three states are kept.
         </p>
         <p id="gp-undo-result" role="status" aria-live="polite"></p>
       </section>

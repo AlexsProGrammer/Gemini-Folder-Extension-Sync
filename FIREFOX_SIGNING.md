@@ -46,16 +46,17 @@ Mozilla's official `web-ext` tool packages and signs the extension directly from
    npm install --global web-ext
    ```
 
-2. Open a terminal inside the extension project directory:
+2. Build the Firefox version in the extension directory:
 
    ```bash
-   cd /path/to/your/extension
+   cd extension
+   npm run build:firefox
    ```
 
 3. Run the sign command with your API keys and the **unlisted** channel (so it stays private and is not listed on AMO):
 
    ```bash
-   web-ext sign --api-key="YOUR_JWT_ISSUER" --api-secret="YOUR_JWT_SECRET" --channel="unlisted"
+   web-ext sign --source-dir=dist/firefox --api-key="YOUR_JWT_ISSUER" --api-secret="YOUR_JWT_SECRET" --channel="unlisted"
    ```
 
 4. `web-ext` automatically bundles your code and submits it to Mozilla's automated review server.

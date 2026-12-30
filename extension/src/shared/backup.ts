@@ -1,4 +1,5 @@
 import { parseWorkspace } from './schemas';
+import { encryptTextWithPassphrase, SyncKey } from './crypto';
 import {
   getWorkspaceKey,
   LEGACY_PROMPTS_KEY,
@@ -15,6 +16,9 @@ import { errorMessage, errorName, storageLocalGet, storageLocalSet } from './web
 import { getWorkspaceInLock, markSyncDirty, saveWorkspace, withWorkspaceLock } from './storage';
 
 const BACKUP_VERSION = 3;
+/** Higher than `BACKUP_VERSION`, so older extension versions reject the file. */
+const ENCRYPTED_BACKUP_VERSION = 4;
+const ENCRYPTED_BACKUP_FORMAT = 'gp-backup-encrypted';
 const WORKSPACE_KEY_PREFIX = 'workspace_';
 const ACCOUNT_HASH_RE = /^[0-9a-f]{64}$/;
 
@@ -27,6 +31,20 @@ function isValidLegacyPromptsSnapshot(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const prompts = (raw as Record<string, unknown>).prompts;
   return Boolean(prompts && typeof prompts === 'object');
+}
+
+export interface EncryptedBackupFile {
+  version: number;
+  format: typeof ENCRYPTED_BACKUP_FORMAT;
+  iv: string;
+  ciphertext: string;
+}
+
+export interface ImportResult {
+  success: boolean;
+  message: string;
+  /** The file is encrypted: call again with its passphrase. */
+  needsPassphrase?: boolean;
 }
 
 export interface BackupData {
@@ -49,7 +67,8 @@ function buildFilename(): string {
   return `gemini-workspace-backup-${yyyy}-${mm}-${dd}.json`;
 }
 
-export async function exportAllData(): Promise<void> {
+/** The file's content. With a passphrase it is encrypted, otherwise readable. */
+export async function createBackup(passphrase?: string): Promise<string> {
   const everything = await storageLocalGet<Record<string, unknown>>(null);
 
   const accounts: Record<string, WorkspacePayload> = {};
@@ -93,7 +112,17 @@ export async function exportAllData(): Promise<void> {
     prompts: everything[LEGACY_PROMPTS_KEY] ?? everything[LEGACY_GENERIC_PROMPTS_KEY] ?? null
   };
 
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  if (!passphrase) return JSON.stringify(payload, null, 2);
+  const file: EncryptedBackupFile = {
+    version: ENCRYPTED_BACKUP_VERSION,
+    format: ENCRYPTED_BACKUP_FORMAT,
+    ...(await encryptTextWithPassphrase(JSON.stringify(payload), passphrase))
+  };
+  return JSON.stringify(file);
+}
+
+export async function exportAllData(passphrase?: string): Promise<void> {
+  const blob = new Blob([await createBackup(passphrase)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -104,8 +133,17 @@ export async function exportAllData(): Promise<void> {
   URL.revokeObjectURL(url);
 }
 
-function parseBackupText(text: string): BackupData | null {
-  const data = JSON.parse(text) as BackupData;
+function isEncryptedBackup(data: unknown): data is EncryptedBackupFile {
+  const file = data as Partial<EncryptedBackupFile> | null;
+  return (
+    file?.format === ENCRYPTED_BACKUP_FORMAT &&
+    file.version === ENCRYPTED_BACKUP_VERSION &&
+    typeof file.iv === 'string' &&
+    typeof file.ciphertext === 'string'
+  );
+}
+
+function parseBackupData(data: BackupData | null): BackupData | null {
   if (!data || typeof data !== 'object') return null;
   if (typeof data.version !== 'number') return null;
   if (data.version > BACKUP_VERSION) return null;
@@ -163,10 +201,25 @@ export function mergeWorkspaces(existing: WorkspacePayload, imported: WorkspaceP
   return { ...existing, projects, prompts, tagMeta, chats, ...(existing.deleted ? { deleted } : {}) };
 }
 
-export async function importData(file: File): Promise<{ success: boolean; message: string }> {
+export async function importData(file: File, passphrase?: string): Promise<ImportResult> {
   try {
-    const text = await file.text();
-    const data = parseBackupText(text);
+    let raw = JSON.parse(await file.text()) as unknown;
+    if (isEncryptedBackup(raw)) {
+      if (!passphrase) {
+        return { success: false, needsPassphrase: true, message: 'This backup is encrypted. Enter its passphrase.' };
+      }
+      try {
+        const key = await SyncKey.create(passphrase);
+        raw = JSON.parse(await key.decryptText(raw.ciphertext, raw.iv)) as unknown;
+      } catch {
+        return {
+          success: false,
+          needsPassphrase: true,
+          message: 'Could not open the backup: wrong passphrase or damaged file.'
+        };
+      }
+    }
+    const data = parseBackupData(raw as BackupData | null);
     if (!data) {
       return { success: false, message: 'Invalid backup file format.' };
     }
@@ -294,9 +347,7 @@ export async function importData(file: File): Promise<{ success: boolean; messag
   }
 }
 
-export function triggerImport(
-  onComplete?: (result: { success: boolean; message: string }) => void
-): void {
+export function triggerImport(onComplete?: (result: ImportResult, file: File) => void): void {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json,application/json';
@@ -304,7 +355,7 @@ export function triggerImport(
     const file = input.files?.[0];
     if (!file) return;
     const result = await importData(file);
-    onComplete?.(result);
+    onComplete?.(result, file);
   };
   input.click();
 }

@@ -71,7 +71,9 @@ import {
   SidebarIndex
 } from './dom/nativeChats';
 import { onSpaNavigation } from './dom/spaNavigation';
-import { findChatComposer, initComposerObserver, hasUserTurnsInChat } from './dom/composerObserver';
+import { countUserTurns, findChatComposer, initComposerObserver, hasUserTurnsInChat } from './dom/composerObserver';
+import { createInstructionGuard } from './prompts/instructionGuard';
+import { createUnpinDetector } from './dom/unpinDetector';
 import { initGeminiResponseFolding } from './gemini/responseFolding';
 import * as prompts from './prompts';
 import { composerContainsInstructions } from './prompts/composer';
@@ -138,6 +140,8 @@ let composerObserver: { stop: () => void } | null = null;
 
 /** Revision of the last local save shown in the sidebar. */
 let appliedRevision: string | null = null;
+
+const unpinDetector = createUnpinDetector();
 
 /**
  * Reloads after the stored workspace changed, unless this tab wrote that
@@ -603,6 +607,33 @@ async function resolveProjectInstructions(projectId: string | null): Promise<Pro
 let dismissedInstructionKey: string | null = null;
 const DISMISS_KEY_BLANK = 'blank';
 
+/** Conversation whose editor did not keep the inserted instructions. */
+let rejectedInstructionKey: string | null = null;
+
+const instructionGuard = createInstructionGuard({
+  getConversationId: () => getConversationId(window.location.href),
+  countUserTurns,
+  containsInstructions: composerContainsInstructions,
+  onDeleted: (conversationId) => {
+    dismissedInstructionKey = conversationId ?? DISMISS_KEY_BLANK;
+    removeInstructionPill();
+  },
+  onRejected: (conversationId) => {
+    dismissedInstructionKey = conversationId ?? DISMISS_KEY_BLANK;
+    rejectedInstructionKey = dismissedInstructionKey;
+    removeInstructionPill();
+    refreshInstructionsButton();
+    panel?.showToast('Instructions could not be added. Use the "Add instructions" button.');
+  }
+});
+
+/** The next blank composer may receive instructions again. */
+function resetInstructionState(): void {
+  instructionGuard.reset();
+  dismissedInstructionKey = null;
+  rejectedInstructionKey = null;
+}
+
 /**
  * Synchronous chain check against the sidebar state (kept in sync with the
  * workspace by every save/sync path): true when the chat's container or any
@@ -638,8 +669,10 @@ let cachedFeatureSettings: FeatureSettings = createDefaultFeatureSettings();
  * instructions configured.
  */
 function refreshInstructionsButton(): void {
+  // After a failed insertion the button is offered even if it is switched off.
+  const conversationKey = getConversationId(window.location.href) ?? DISMISS_KEY_BLANK;
   const visible =
-    cachedFeatureSettings.showInstructionsButton &&
+    (cachedFeatureSettings.showInstructionsButton || rejectedInstructionKey === conversationKey) &&
     projectChainHasInstructions(currentInstructionProjectId());
   setInstructionsButtonVisible(visible);
 }
@@ -675,6 +708,7 @@ function handleManualInjectInstructions(): void {
         }
       });
       if (injected) {
+        instructionGuard.inserted(composer);
         panel?.showToast('Instructions added to the message');
       }
     } catch (error) {
@@ -767,6 +801,7 @@ function initProjectInstructionInjection(): void {
       void (async () => {
         const projectId = pendingNewChatProjectId ?? activeProjectId;
         if (!projectId) return;
+        if (!(await instructionGuard.mayInsert())) return;
         // Only inject into genuinely new, blank conversations. A conversation
         // that already carries an id (including a just-sent first message whose
         // turn has not rendered yet) must never be touched here.
@@ -779,12 +814,14 @@ function initProjectInstructionInjection(): void {
         if (!instructions) return;
         if (hasUserTurnsInChat()) return;
         try {
-          injectProjectInstructions(composer, {
+          const injected = injectProjectInstructions(composer, {
             ...instructions,
             onManualRemove: () => {
+              instructionGuard.reset();
               dismissedInstructionKey = conversationId ?? DISMISS_KEY_BLANK;
             }
           });
+          if (injected) instructionGuard.inserted(composer);
         } catch (error) {
           console.warn('[gemini-projects] instruction injection failed', error);
         }
@@ -796,6 +833,7 @@ function initProjectInstructionInjection(): void {
           if (!conversationId) return;
           const featureSettings = await getFeatureSettings().catch(() => createDefaultFeatureSettings());
           if (!featureSettings.autoApplyProjectInstructions) return;
+          if (!(await instructionGuard.mayInsert())) return;
           if (dismissedInstructionKey === conversationId) return;
           const projectId = state.chatIndex.get(conversationId)?.projectId ?? null;
           if (!projectId) return;
@@ -805,12 +843,14 @@ function initProjectInstructionInjection(): void {
           // workspace lookup was in flight; injection only applies to a
           // blank composer in the same conversation.
           if (getConversationId(window.location.href) !== conversationId) return;
-          injectProjectInstructions(composer, {
+          const injected = injectProjectInstructions(composer, {
             ...instructions,
             onManualRemove: () => {
+              instructionGuard.reset();
               dismissedInstructionKey = conversationId;
             }
           });
+          if (injected) instructionGuard.inserted(composer);
         } catch (error) {
           console.warn('[gemini-projects] ongoing instruction injection failed', error);
         }
@@ -818,6 +858,13 @@ function initProjectInstructionInjection(): void {
     },
     onConversationChanged: (conversationId, previousConversationId) => {
       removeInstructionPill();
+      // Leaving a chat ends its insertion; the start page turning into a chat does not.
+      if (previousConversationId || !conversationId) instructionGuard.reset();
+      if (!conversationId) {
+        rejectedInstructionKey = null;
+      } else if (rejectedInstructionKey === DISMISS_KEY_BLANK && !previousConversationId) {
+        rejectedInstructionKey = conversationId;
+      }
       // Per-conversation instruction dismissal: reset when moving to another
       // conversation, but carry a fresh-chat removal over to the brand-new
       // conversation created by that chat's first send.
@@ -1001,7 +1048,8 @@ function handleAccountChanged(detail: AccountChangeDetail): void {
   activeProjectId = null;
   pendingNewChatProjectId = null;
   pendingNewChatPreExistingIds = null;
-  dismissedInstructionKey = null;
+  resetInstructionState();
+  unpinDetector.reset();
   panel?.setActiveProject(null);
   fallbackOffer = null;
   sessionStorage.removeItem(PENDING_NEW_CHAT_KEY);
@@ -1265,6 +1313,8 @@ async function handlePanelChatMenu(conversationId: string, anchorRect: DOMRect):
 }
 
 async function handleSetChatPinned(conversationId: string, isPinned: boolean): Promise<void> {
+  // The icon may need a moment to follow; only a newly seen icon counts again.
+  unpinDetector.forget(conversationId);
   const existing = state.chatIndex.get(conversationId);
   if (existing && existing.isPinned !== isPinned) {
     state.chatIndex.set(conversationId, { ...existing, isPinned, updatedAt: Date.now() });
@@ -1331,6 +1381,21 @@ function syncNativeChatsFromDom(index: SidebarIndex) {
     for (const id of nativeConversationIds) {
       pendingNewChatPreExistingIds.add(id);
     }
+  }
+
+  // Without a recognized account an unpin could not be saved.
+  if (sidebarRoot && getAccountState() !== 'unknown') {
+    const { unpinned, pending } = unpinDetector.scan(sidebarRoot, index);
+    for (const conversationId of unpinned) {
+      if (state.chatIndex.get(conversationId)?.isPinned) {
+        void handleSetChatPinned(conversationId, false);
+      }
+    }
+    for (const chat of updates) {
+      if (unpinned.has(chat.conversationId)) chat.isPinned = false;
+    }
+    // Nothing else may change the sidebar, so ask for the second look.
+    if (pending) scheduleRescan();
   }
 
   if (!updates.length) return;
@@ -1468,6 +1533,8 @@ async function handleMoveProject(projectId: string, targetParentId: string | nul
 
 /** Creates a brand-new chat inside a project; the conversation is auto-assigned. */
 function handleNewChatInProject(projectId: string): void {
+  // Also when the start page is already open and no navigation follows.
+  resetInstructionState();
   pendingNewChatProjectId = projectId;
   pendingNewChatPreExistingIds = new Set([
     ...state.chatIndex.keys(),

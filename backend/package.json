@@ -1,16 +1,19 @@
 {
   "name": "gemini-sync-backend",
-  "version": "0.2.6",
+  "version": "0.3.2",
   "description": "Zero-knowledge encrypted workspace sync service for the Gemini workspace extension.",
   "private": true,
   "scripts": {
     "build": "nest build",
     "start": "node dist/main.js",
+    "account:reset-version": "node dist/scripts/reset-version.js",
     "start:dev": "tsx watch src/main.ts",
     "lint": "tsc -p tsconfig.json --noEmit",
     "test:e2e": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "test": "vitest run",
+    "check": "npm run lint && npm test && npm audit --omit=dev --audit-level=high"
   },
   "dependencies": {
     "@fastify/cors": "^11.3.1",
@@ -28,7 +31,7 @@
     "rxjs": "^7.8.2"
   },
   "devDependencies": {
-    "@nestjs/cli": "^11.0.24",
+    "@nestjs/cli": "^12.1.0",
     "@nestjs/testing": "^11.2.7",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.20.5",
@@ -37,6 +40,6 @@
     "supertest": "^7.3.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   }
 }

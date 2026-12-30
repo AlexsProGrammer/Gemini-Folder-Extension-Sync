@@ -18,6 +18,7 @@ import {
   UiPrefs,
   WorkspacePayload
 } from './types';
+import type { KdfParams, KdfStore } from './crypto';
 import {
   errorName,
   isWipedSinceLoad,
@@ -29,7 +30,7 @@ import {
 } from './webext';
 import { normalizeChatIndex, parseWorkspace } from './schemas';
 import { applySyncMetaUpdate, normalizeSyncMeta } from './syncMeta';
-import { toSyncBase, trackChanges } from './merge';
+import { emptyDeletionRecords, toSyncBase, trackChanges } from './merge';
 import { normalizeServerUrl } from './serverOrigin';
 import { requestCancelPendingPush } from './syncClient';
 import { emit, on } from './eventBus';
@@ -668,6 +669,30 @@ export async function saveSyncConfig(config: SyncConfig): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ *
+ * Key derivation settings of the server data (`sync_kdf_*`)
+ * ------------------------------------------------------------------ */
+
+export async function getSyncKdf(accountHash: string): Promise<KdfParams | null> {
+  const key = `sync_kdf_${accountHash}`;
+  const raw = (await storageLocalGet<Record<string, unknown>>([key]))[key];
+  if (!raw || typeof raw !== 'object') return null;
+  const { salt, rounds } = sanitizeStorageValue(raw) as Partial<KdfParams>;
+  return typeof salt === 'string' && typeof rounds === 'number' ? { salt, rounds } : null;
+}
+
+export async function saveSyncKdf(accountHash: string, params: KdfParams): Promise<void> {
+  if (await isWipedSinceLoad()) return;
+  await storageLocalSet({ [`sync_kdf_${accountHash}`]: params });
+}
+
+export function syncKdfStore(accountHash: string): KdfStore {
+  return {
+    load: () => getSyncKdf(accountHash),
+    save: (params) => saveSyncKdf(accountHash, params)
+  };
+}
+
+/* ------------------------------------------------------------------ *
  * Sync settings (server connection + per-account passphrase map)
  * ------------------------------------------------------------------ */
 
@@ -787,15 +812,20 @@ export async function getSyncSettings(): Promise<SyncSettings> {
   };
 }
 
-/** Nothing known about the old server applies to a new one: upload every account again. */
-async function resetSyncStateForNewServer(): Promise<void> {
+/** Every account this browser holds data or sync state for. */
+export async function listKnownAccounts(): Promise<string[]> {
   const all = await storageLocalGet<Record<string, unknown>>(null);
   const accounts = new Set<string>();
   Object.keys(all).forEach((key) => {
     const match = /^(?:workspace|sync_meta)_([0-9a-f]{64})$/.exec(key);
     if (match) accounts.add(match[1]);
   });
-  for (const accountHash of accounts) {
+  return [...accounts];
+}
+
+/** Nothing known about the old server applies to a new one: upload every account again. */
+async function resetSyncStateForNewServer(): Promise<void> {
+  for (const accountHash of await listKnownAccounts()) {
     await requestCancelPendingPush(accountHash);
     // The new server has never seen any of it.
     await removeSyncBase(accountHash);
@@ -1264,9 +1294,12 @@ export async function removeSyncBase(accountHash: string): Promise<void> {
 const SAFETY_KEY_PREFIX = 'workspace_safety_';
 const MAX_SAFETY_COPIES = 3;
 
+/** What a safety copy was taken before. */
+export type SafetyReason = SyncResolution | 'restore';
+
 export interface SafetyCopy {
   savedAt: number;
-  resolution: SyncResolution;
+  resolution: SafetyReason;
   /** Encrypted like the workspace itself. */
   envelope: LocalVaultEnvelope;
 }
@@ -1280,7 +1313,7 @@ async function readSafetyCopies(accountHash: string): Promise<SafetyCopy[]> {
 }
 
 /** Keeps the stored workspace; the caller holds the workspace lock. */
-export async function saveSafetyCopyInLock(accountHash: string, resolution: SyncResolution): Promise<void> {
+export async function saveSafetyCopyInLock(accountHash: string, resolution: SafetyReason): Promise<void> {
   // Makes sure the partition exists and is sealed.
   await getWorkspaceInLock(accountHash);
   const key = getWorkspaceKey(accountHash);
@@ -1293,14 +1326,14 @@ export async function saveSafetyCopyInLock(accountHash: string, resolution: Sync
 /** The account with the newest safety copy, preferring `accountHash`. */
 export async function findSafetyCopy(
   accountHash?: string
-): Promise<{ accountHash: string; savedAt: number; resolution: SyncResolution } | null> {
+): Promise<{ accountHash: string; savedAt: number; resolution: SafetyReason } | null> {
   const all = await storageLocalGet<Record<string, unknown>>(null);
   const accounts = accountHash
     ? [accountHash]
     : Object.keys(all)
         .filter((key) => key.startsWith(SAFETY_KEY_PREFIX))
         .map((key) => key.slice(SAFETY_KEY_PREFIX.length));
-  let found: { accountHash: string; savedAt: number; resolution: SyncResolution } | null = null;
+  let found: { accountHash: string; savedAt: number; resolution: SafetyReason } | null = null;
   for (const account of accounts) {
     const [copy] = await readSafetyCopies(account);
     if (copy && (!found || copy.savedAt > found.savedAt)) {
@@ -1310,9 +1343,75 @@ export async function findSafetyCopy(
   return found;
 }
 
+/** Replaces the content of `workspace` with that of an earlier state. */
+function applyEarlierState(workspace: WorkspacePayload, earlier: WorkspacePayload): void {
+  const now = Date.now();
+  // What comes back differently counts as edited now, so other devices take it.
+  const touch = <T extends { updatedAt: number }>(item: T, current: T | undefined): T =>
+    current && JSON.stringify(current) === JSON.stringify(item) ? item : { ...item, updatedAt: now };
+  const prompts = new Map(workspace.prompts.map((prompt) => [prompt.id, prompt]));
+  workspace.projects = Object.fromEntries(
+    Object.entries(earlier.projects).map(([id, item]) => [id, touch(item, workspace.projects[id])])
+  );
+  workspace.chats = Object.fromEntries(
+    Object.entries(earlier.chats ?? {}).map(([id, item]) => [id, touch(item, workspace.chats?.[id])])
+  );
+  workspace.prompts = earlier.prompts.map((item) => touch(item, prompts.get(item.id)));
+  workspace.tagMeta = earlier.tagMeta;
+}
+
 /**
- * Brings back the workspace as it was before the last conflict decision. It is
- * saved as a new edit, so the next sync uploads it. False without a copy.
+ * Makes an earlier server version the current workspace, as a new edit with a
+ * version above the local and the server one. `server` is the server's current
+ * state, or null when it has none. A safety copy of the local state comes first.
+ */
+export function restoreEarlierVersion(
+  accountHash: string,
+  earlier: WorkspacePayload,
+  server: WorkspacePayload | null
+): Promise<WorkspacePayload> {
+  return withWorkspaceLock(accountHash, async () => {
+    // A browser without data for this account starts from the server's state.
+    if (server && !(await hasWorkspace(accountHash))) await putWorkspace(accountHash, server);
+    await saveSafetyCopyInLock(accountHash, 'restore');
+
+    const workspace = await getWorkspaceInLock(accountHash);
+    const before = JSON.parse(JSON.stringify(workspace)) as WorkspacePayload;
+    // Compared with the server's items, so that other devices take every difference
+    // and a removal of what another device added is recorded as well.
+    const current: WorkspacePayload = {
+      ...before,
+      projects: { ...before.projects, ...server?.projects },
+      chats: { ...before.chats, ...server?.chats },
+      prompts: [...new Map([...before.prompts, ...(server?.prompts ?? [])].map((item) => [item.id, item])).values()]
+    };
+    const deleted = emptyDeletionRecords();
+    for (const records of [server?.deleted, before.deleted]) {
+      Object.assign(deleted.projects, records?.projects);
+      Object.assign(deleted.chats, records?.chats);
+      Object.assign(deleted.prompts, records?.prompts);
+    }
+
+    Object.assign(workspace, JSON.parse(JSON.stringify(current)) as WorkspacePayload);
+    applyEarlierState(workspace, earlier);
+    workspace.chats = pruneWorkspaceChats(workspace.chats);
+    workspace.deleted = deleted;
+    trackChanges(current, workspace);
+    workspace.version = Math.max(workspace.version, server?.version ?? 0);
+    await saveWorkspace(accountHash, workspace);
+    await updateSyncMeta(accountHash, {
+      op: 'reset',
+      lastSyncedVersion: server?.version ?? 0,
+      localVersion: workspace.version + 1
+    });
+    return getWorkspaceInLock(accountHash);
+  });
+}
+
+/**
+ * Brings back the workspace as it was before the last conflict decision or
+ * restore. It is saved as a new edit, so the next sync uploads it. False
+ * without a copy.
  */
 export function undoLastConflictDecision(accountHash: string): Promise<boolean> {
   return withWorkspaceLock(accountHash, async () => {
@@ -1322,21 +1421,7 @@ export function undoLastConflictDecision(accountHash: string): Promise<boolean> 
     if (!opened) return false;
     const restored = opened.payload;
 
-    await mutateInLock(accountHash, (workspace) => {
-      const now = Date.now();
-      // What comes back differently counts as edited now, so other devices take it.
-      const touch = <T extends { updatedAt: number }>(item: T, current: T | undefined): T =>
-        current && JSON.stringify(current) === JSON.stringify(item) ? item : { ...item, updatedAt: now };
-      const prompts = new Map(workspace.prompts.map((prompt) => [prompt.id, prompt]));
-      workspace.projects = Object.fromEntries(
-        Object.entries(restored.projects).map(([id, item]) => [id, touch(item, workspace.projects[id])])
-      );
-      workspace.chats = Object.fromEntries(
-        Object.entries(restored.chats ?? {}).map(([id, item]) => [id, touch(item, workspace.chats?.[id])])
-      );
-      workspace.prompts = restored.prompts.map((item) => touch(item, prompts.get(item.id)));
-      workspace.tagMeta = restored.tagMeta;
-    });
+    await mutateInLock(accountHash, (workspace) => applyEarlierState(workspace, restored));
 
     await storageLocalSet({ [`${SAFETY_KEY_PREFIX}${accountHash}`]: rest });
     return true;
